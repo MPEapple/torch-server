@@ -50,7 +50,7 @@ class ServerInstance(
         if (!properties.eulaAccepted()) {
             throw ServerException(ErrorCode.ILLEGAL_STATE, "必须先同意 EULA 才能启动: ${config.id}")
         }
-        val jar = "${instanceDir}/${config.id}.jar"
+        val jar = "${instanceDir}/${coreJarName(config.id)}"
         if (!Platform.exists(jar)) {
             throw ServerException(ErrorCode.NOT_FOUND, "服务端核心不存在: $jar")
         }
@@ -65,7 +65,7 @@ class ServerInstance(
             add("-Xms${config.minMemoryMb}M")
             addAll(config.extraJvmArgs.split(Regex("\\s+")).filter { it.isNotBlank() })
             add("-jar")
-            add(config.id + ".jar")
+            add(coreJarName(config.id))
             add("nogui")
             addAll(config.extraServerArgs.split(Regex("\\s+")).filter { it.isNotBlank() })
         }
@@ -121,17 +121,30 @@ class ServerInstance(
             return
         }
         _state.value = InstanceState.STOPPING
+        var forceKilled = false
         try {
             p.sendCommand("stop")
         } catch (e: ServerException) {
             emitLine("发送 stop 失败，强制终止: ${e.message}", LogLevel.WARN)
             p.destroyForcibly()
+            forceKilled = true
+        }
+        // 等进程真正退出，再清状态。否则调度器紧接着 start() 会撞端口。
+        // 轮询 alive 而非 waitFor()，避免无限阻塞；超时则强杀。
+        val deadline = Platform.now() + STOP_TIMEOUT_MS
+        while (p.alive && Platform.now() < deadline) {
+            Platform.sleep(50)
+        }
+        if (p.alive) {
+            emitLine("停止超时，强制终止进程", LogLevel.WARN)
+            p.destroyForcibly()
+            forceKilled = true
         }
         monitorJob?.cancel()
         _state.value = InstanceState.STOPPED
         process = null
         _startedAt.value = null
-        emitLine("实例已停止", LogLevel.INFO)
+        emitLine(if (forceKilled) "实例已强制停止" else "实例已停止", LogLevel.INFO)
     }
 
     /** 强制终止。 */
@@ -151,6 +164,20 @@ class ServerInstance(
         if (!p.alive) throw ServerException(ErrorCode.PROCESS_NOT_RUNNING, "进程已退出: ${config.id}")
         p.sendCommand(line)
         emitLine("> $line", LogLevel.DEBUG)
+    }
+
+    /**
+     * 采集当前进程的 CPU/内存。未运行或采集失败返回 0。
+     * Monitor 每次轮询调用，cpuPercent 依赖两次采样的时间差。
+     */
+    fun sampleProcess(): Pair<Double, Long> {
+        val p = process ?: return 0.0 to 0L
+        if (_state.value != InstanceState.RUNNING) return 0.0 to 0L
+        return try {
+            p.cpuPercent() to (p.memoryBytes() / (1024 * 1024))
+        } catch (_: Throwable) {
+            0.0 to 0L
+        }
     }
 
     /** 当前快照（监控信息由外部 Monitor 注入）。 */
@@ -179,5 +206,10 @@ class ServerInstance(
         text.contains("[WARN]", true) || text.contains("WARNING", true) -> LogLevel.WARN
         text.contains("[DEBUG]", true) -> LogLevel.DEBUG
         else -> LogLevel.INFO
+    }
+
+    companion object {
+        /** 发 stop 后等待进程退出的上限，超时强杀。 */
+        private const val STOP_TIMEOUT_MS = 10_000L
     }
 }

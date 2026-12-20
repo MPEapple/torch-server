@@ -39,20 +39,26 @@ Apache License 2.0。详见 [LICENSE](LICENSE)。
 
 ```bash
 # JVM 独立可执行 JAR（含全部依赖）
-gradle :core:fatJar
+./gradlew :core:fatJar
 java -Dtorch.server.home=/var/lib/torch-server -jar core/build/libs/torch-server-0.1.0-all.jar --port 8080
 
 # Android AAR
-gradle :core:assembleRelease   # 产物 core/build/outputs/aar/
+./gradlew :core:assembleRelease   # 产物 core/build/outputs/aar/
 ```
 
 ## JVM 独立进程用法
 
 ```bash
+# 默认只监听 127.0.0.1，无需 token
 java -jar torch-server-all.jar --port 8080
+
+# 对外监听必须设置 token，否则拒绝启动
+java -jar torch-server-all.jar --port 8080 --host 0.0.0.0 --token 你的密钥
+# 也可用环境变量 TORCH_ADMIN_TOKEN
 ```
 
-管理接口：
+管理接口（除 `/health` 外，均需 `Authorization: Bearer <token>` 或 `X-Auth-Token` 头；
+未设 token 时仅靠监听地址保护）：
 
 - `GET  /health` — 健康检查
 - `GET  /api/instances` — 所有实例快照

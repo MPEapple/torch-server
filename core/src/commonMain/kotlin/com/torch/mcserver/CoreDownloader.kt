@@ -53,14 +53,19 @@ class CoreDownloader(
         CoreType.BEDROCK -> resolveBedrock(version)
     }
 
-    /** 下载核心到目标目录，返回最终 jar 路径；校验 sha1（若提供）。 */
+    /**
+     * 下载核心到目标目录，返回最终 jar 路径；校验 sha1（若提供）。
+     * @param jarName 落盘文件名。启动器按 "${config.id}.jar" 找 jar，
+     *   所以安装时必须传这个固定名，不能用 artifact.fileName（带 build 号，会变）。
+     */
     suspend fun download(
         artifact: CoreArtifact,
         destDir: String,
         onProgress: (DownloadProgress) -> Unit,
+        jarName: String = artifact.fileName,
     ): String {
         Platform.mkdirs(destDir)
-        val dest = "$destDir/${artifact.fileName}"
+        val dest = "$destDir/$jarName"
         HttpClientFactory.download(artifact.url, dest, onProgress)
         artifact.sha1?.let { expected ->
             val actual = sha1Of(dest)

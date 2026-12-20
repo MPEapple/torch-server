@@ -120,12 +120,14 @@ class Scheduler(
                         }
                     }.filter { it in min..max }.distinct().toIntArray()
                 }
+                // cron 周字段 0 和 7 都表示周日，统一归一化为 0，否则写 7 永不匹配。
+                val dow = field(parts[4], 0, 7).map { if (it == 7) 0 else it }.distinct().toIntArray()
                 return CronExpression(
                     field(parts[0], 0, 59),
                     field(parts[1], 0, 23),
                     field(parts[2], 1, 31),
                     field(parts[3], 1, 12),
-                    field(parts[4], 0, 7),
+                    dow,
                 )
             }
         }

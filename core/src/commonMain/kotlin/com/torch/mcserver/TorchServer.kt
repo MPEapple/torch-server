@@ -50,8 +50,24 @@ class TorchServer(
             if (e.code == ErrorCode.ALREADY_EXISTS) return registry.get(id)
             throw e
         }
+        // Forge/NeoForge 拿到的是 installer.jar，需先跑 --installServer 安装；
+        // 基岩是 zip，需解压出可执行文件。这三类都不能当 server.jar 直接 -jar 启动。
+        // 在装之前就明确拒绝，避免装出一个必然启动失败的实例。
+        if (coreType == CoreType.FORGE || coreType == CoreType.NEOFORGE) {
+            throw ServerException(
+                ErrorCode.UNSUPPORTED,
+                "Forge/NeoForge 需要先运行 installer 安装服务端，暂不支持自动安装，请用原版或 Paper",
+            )
+        }
+        if (coreType == CoreType.BEDROCK) {
+            throw ServerException(
+                ErrorCode.UNSUPPORTED,
+                "基岩版服务端是 zip 包，需解压后单独运行，暂不支持，请用 Java 版核心",
+            )
+        }
         val artifact = downloader.resolve(version, coreType)
-        downloader.download(artifact, instance.instanceDir, onProgress)
+        // 固定落盘名为 "${id}.jar"，与 ServerInstance.start() 的查找路径一致。
+        downloader.download(artifact, instance.instanceDir, onProgress, jarName = coreJarName(id))
         // 生成默认 properties
         instance.properties.write(
             ServerProperties.Values(

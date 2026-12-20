@@ -68,12 +68,29 @@ class BackupManager(private val registry: InstanceRegistry) {
         }
         val src = "$backupRoot/${record.fileName}"
         if (!Platform.exists(src)) throw ServerException(ErrorCode.NOT_FOUND, "备份文件不存在: $src")
+        val target = targetInstance.instanceDir
+        val staged = "${target}.restore-new"
+        val old = "${target}.restore-old"
+        // 先解压到临时目录：解压失败时原存档完全不动。
+        Platform.deleteRecursively(staged)
         try {
-            Platform.deleteRecursively(targetInstance.instanceDir)
-            Platform.mkdirs(targetInstance.instanceDir)
-            Platform.extractZip(src, targetInstance.instanceDir)
+            Platform.extractZip(src, staged)
         } catch (e: Exception) {
-            throw ServerException(ErrorCode.IO_ERROR, "恢复失败: ${e.message}", e)
+            Platform.deleteRecursively(staged)
+            throw ServerException(ErrorCode.IO_ERROR, "恢复失败（备份解压出错，原存档未改动）: ${e.message}", e)
+        }
+        // 解压成功后再原子替换：原目录 -> old，临时 -> 正式。
+        try {
+            Platform.deleteRecursively(old)
+            if (Platform.exists(target)) Platform.rename(target, old)
+            Platform.rename(staged, target)
+            Platform.deleteRecursively(old)
+        } catch (e: Exception) {
+            // 替换失败：尽力回滚到原目录。
+            if (!Platform.exists(target) && Platform.exists(old)) {
+                try { Platform.rename(old, target) } catch (_: Exception) {}
+            }
+            throw ServerException(ErrorCode.IO_ERROR, "恢复替换失败，已尝试回滚: ${e.message}", e)
         }
     }
 

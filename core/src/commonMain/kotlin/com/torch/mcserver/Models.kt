@@ -125,5 +125,11 @@ class ServerException(
 enum class ErrorCode {
     NOT_FOUND, ALREADY_EXISTS, INVALID_ARGUMENT,
     DOWNLOAD_FAILED, CHECKSUM_MISMATCH, PROCESS_START_FAILED,
-    PROCESS_NOT_RUNNING, ILLEGAL_STATE, IO_ERROR, NETWORK_ERROR,
+    PROCESS_NOT_RUNNING, ILLEGAL_STATE, IO_ERROR, NETWORK_ERROR, UNSUPPORTED,
 }
+
+/**
+ * 服务端核心 jar 的统一落盘名。下载、启动、校验都用它，
+ * 避免各处各写字符串导致「下载文件名和启动查找名对不上」。
+ */
+fun coreJarName(instanceId: String): String = "$instanceId.jar"

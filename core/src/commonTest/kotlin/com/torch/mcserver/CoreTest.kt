@@ -25,6 +25,16 @@ class CoreTest {
     }
 
     @Test
+    fun coreJarNameContract() {
+        // 下载落盘名与启动查找名必须一致：这是评测指出的致命 bug，锁死契约防回归。
+        val id = "paper-1.20.1-paper"
+        assertEquals("paper-1.20.1-paper.jar", coreJarName(id))
+        assertTrue(coreJarName(id).endsWith(".jar"))
+        // 不同实例 id 不能产生同名 jar
+        assertTrue(coreJarName(id) != coreJarName("purpur-1.20.1-purpur"))
+    }
+
+    @Test
     fun coreTypeParsing() {
         assertEquals(CoreType.PAPER, CoreType.fromId("paper"))
         assertEquals(CoreType.VANILLA, CoreType.fromId("VANILLA"))

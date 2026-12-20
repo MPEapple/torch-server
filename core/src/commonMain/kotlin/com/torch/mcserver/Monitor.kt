@@ -25,8 +25,6 @@ class Monitor(
     private class LiveMetrics {
         @Volatile var tps: Double? = null
         @Volatile var online: Int = 0
-        @Volatile var cpu: Double = 0.0
-        @Volatile var memoryMb: Long = 0
     }
 
     /** 绑定实例的控制台，解析 TPS / 玩家数。 */
@@ -54,9 +52,12 @@ class Monitor(
             while (true) {
                 val list = registry.all().map { instance ->
                     val m = metrics[instance.config.id] ?: LiveMetrics()
+                    // CPU/内存从进程实时采集（依赖两次采样的时间差）；
+                    // TPS/在线人数从控制台日志解析。
+                    val (cpu, memoryMb) = instance.sampleProcess()
                     instance.snapshot(
-                        cpuPercent = m.cpu,
-                        memoryMb = m.memoryMb,
+                        cpuPercent = cpu,
+                        memoryMb = memoryMb,
                         tps = m.tps,
                         onlinePlayers = m.online,
                     )

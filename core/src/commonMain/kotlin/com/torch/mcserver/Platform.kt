@@ -13,7 +13,10 @@ expect object Platform {
     /** 当前时间戳（毫秒）。 */
     fun now(): Long
 
-    /** 把时间戳按 UTC 解析为日历字段（供 cron 匹配，跨平台一致）。 */
+    /** 阻塞当前线程指定毫秒（供同步等待进程退出）。 */
+    fun sleep(ms: Long)
+
+    /** 把时间戳按设备本地时区解析为日历字段（供 cron 匹配，用户按本地时间设定）。 */
     fun timeFields(epochMs: Long): TimeFields
 
     /** 创建目录（含父目录）。 */
@@ -52,6 +55,9 @@ expect object Platform {
     /** 解压 zip 到目录。 */
     fun extractZip(zipPath: String, destDir: String)
 
+    /** 重命名/移动目录；失败抛异常。用于备份恢复的原子替换。 */
+    fun rename(from: String, to: String)
+
     /**
      * 启动一个长驻子进程。
      * @param command 命令与参数
@@ -69,6 +75,15 @@ expect object Platform {
 
     /** 根据 PID 找进程句柄；找不到返回 null。 */
     fun processById(pid: Long): ProcessHandle?
+
+    /** 读 /proc/<pid>/stat 的 CPU ticks（utime+stime），失败返回 -1。 */
+    fun procCpuTicks(pid: Long): Long
+
+    /** 读 /proc/<pid>/statm 的常驻内存页数，失败返回 -1。 */
+    fun procRssPages(pid: Long): Long
+
+    /** 系统内存页大小（字节）。 */
+    val pageSize: Long
 }
 
 /** 跨平台进程句柄。 */

@@ -34,8 +34,11 @@ actual object Platform {
 
     actual fun now(): Long = System.currentTimeMillis()
 
+    actual fun sleep(ms: Long) { Thread.sleep(ms) }
+
     actual fun timeFields(epochMs: Long): TimeFields {
-        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+        // 用设备本地时区：用户按本地时间设 cron（如晚 8 点），应按时区解释而非 UTC。
+        val cal = java.util.Calendar.getInstance()
         cal.timeInMillis = epochMs
         return TimeFields(
             minute = cal.get(java.util.Calendar.MINUTE),
@@ -131,7 +134,29 @@ actual object Platform {
         return ProcessHandle(process)
     }
 
+    actual fun rename(from: String, to: String) {
+        val src = File(from)
+        val dst = File(to)
+        dst.parentFile?.mkdirs()
+        if (!src.renameTo(dst)) throw ServerException(ErrorCode.IO_ERROR, "重命名失败: $from -> $to")
+    }
+
     actual fun processById(pid: Long): ProcessHandle? = null
+
+    actual val pageSize: Long get() = 4096L
+
+    actual fun procCpuTicks(pid: Long): Long = try {
+        val stat = File("/proc/$pid/stat").readText()
+        val rest = stat.substring(stat.lastIndexOf(')') + 1).trim().split(Regex("\\s+"))
+        val utime = rest.getOrNull(11)?.toLongOrNull() ?: return -1
+        val stime = rest.getOrNull(12)?.toLongOrNull() ?: return -1
+        utime + stime
+    } catch (_: Throwable) { -1 }
+
+    actual fun procRssPages(pid: Long): Long = try {
+        File("/proc/$pid/statm").readText().trim().split(Regex("\\s+"))
+            .getOrNull(1)?.toLongOrNull() ?: -1
+    } catch (_: Throwable) { -1 }
 
     /** Process.pid() 是 API 28+，低版本用反射兼容。 */
     private fun processPid(p: Process): Long = try {
@@ -160,8 +185,29 @@ actual class ProcessHandle internal constructor(private val process: Process) {
     actual fun destroyForcibly() { process.destroyForcibly() }
     actual fun waitFor() { try { process.waitFor() } catch (e: InterruptedException) { Thread.currentThread().interrupt(); throw ServerException(ErrorCode.ILLEGAL_STATE, "等待被中断", e) } }
     actual fun exitValue(): Int = process.exitValue()
-    actual fun cpuPercent(): Double = 0.0
-    actual fun memoryBytes(): Long = 0L
+
+    private var lastTicks: Long = -1L
+    private var lastSampleMs: Long = 0L
+
+    actual fun cpuPercent(): Double {
+        val ticks = Platform.procCpuTicks(pid)
+        if (ticks < 0) return 0.0
+        val nowMs = System.currentTimeMillis()
+        val prevTicks = lastTicks
+        val prevMs = lastSampleMs
+        lastTicks = ticks
+        lastSampleMs = nowMs
+        if (prevTicks < 0 || nowMs <= prevMs) return 0.0
+        val delta = ticks - prevTicks
+        if (delta < 0) return 0.0
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        return (delta * 10.0 / cores / (nowMs - prevMs) * 100).coerceIn(0.0, 100.0 * cores)
+    }
+
+    actual fun memoryBytes(): Long {
+        val pages = Platform.procRssPages(pid)
+        return if (pages < 0) 0L else pages * Platform.pageSize
+    }
 }
 
 actual object HttpClientFactory {
