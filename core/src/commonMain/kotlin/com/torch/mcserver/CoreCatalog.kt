@@ -253,35 +253,39 @@ class CoreCatalog(
 @Serializable private data class MojangDownloadsRef(val server: MojangServerRef?)
 @Serializable private data class MojangServerRef(val url: String, val sha1: String)
 
-/** 图标映射。两边 API 都不带图标，按核心名/版本在本地映射。 */
+/**
+ * 图标映射：返回图标资源文件名（不含扩展名）。
+ * 两边 API 都不带图标，所以把各核心的官方图标下载到 core-icons/ 目录，
+ * 能拿到官方 logo 的用官方图标；拿不到的用通用图标，并在 [isOfficial] 标注。
+ */
 object CoreIcons {
+    /** 有官方图标的核心（官方 logo 已从官网下载到 core-icons/）。 */
+    private val OFFICIAL = setOf("vanilla", "paper", "purpur", "velocity", "forge", "fabric", "sponge")
+
     fun forCore(name: String, category: CoreCatalog.Category): String = when (name.lowercase()) {
-        "vanilla" -> "🟫"
-        "paper" -> "📄"
-        "purpur" -> "🟣"
-        "folia" -> "🍃"
-        "leaves" -> "🌿"
-        "forge" -> "⚒️"
-        "fabric" -> "🧵"
-        "neoforge" -> "🔨"
-        "arclight" -> "🌙"
-        "spongeforge", "spongeneo", "spongevanilla" -> "🧽"
-        "bungeecord", "velocity" -> "🌐"
-        "nukkit", "pocketmine" -> "📱"
+        "vanilla" -> "core_vanilla"
+        "paper" -> "core_paper"
+        "purpur" -> "core_purpur"
+        "velocity" -> "core_velocity"
+        "forge" -> "core_forge"
+        "fabric" -> "core_fabric"
+        "spongeforge", "spongeneo", "spongevanilla" -> "core_sponge"
         else -> when (category) {
-            CoreCatalog.Category.VANILLA -> "🟫"
-            CoreCatalog.Category.PURE -> "📦"
-            CoreCatalog.Category.MOD -> "🧩"
-            CoreCatalog.Category.PROXY -> "🌐"
-            CoreCatalog.Category.BEDROCK -> "📱"
-            CoreCatalog.Category.UNKNOWN -> "📦"
+            CoreCatalog.Category.PURE -> "core_generic_pure"
+            CoreCatalog.Category.MOD -> "core_generic_mod"
+            CoreCatalog.Category.PROXY -> "core_generic_proxy"
+            CoreCatalog.Category.BEDROCK -> "core_generic_bedrock"
+            else -> "core_generic"
         }
     }
 
+    /** 该图标是否为官方 logo。 */
+    fun isOfficial(name: String): Boolean = name.lowercase() in OFFICIAL
+
     fun forVersion(v: String): String = when {
-        v.contains("snapshot") || v.contains("pre") || v.contains("rc") -> "🔬"
-        v.matches(Regex("\\d+w\\d+.*")) -> "🧪"
-        v.firstOrNull()?.isDigit() == true -> "✅"
-        else -> "📦"
+        v.contains("snapshot") || v.contains("pre") || v.contains("rc") -> "ver_snapshot"
+        v.matches(Regex("\\d+w\\d+.*")) -> "ver_snapshot"
+        v.firstOrNull()?.isDigit() == true -> "ver_release"
+        else -> "ver_generic"
     }
 }
