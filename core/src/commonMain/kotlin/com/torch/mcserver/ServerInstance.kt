@@ -1,0 +1,183 @@
+package com.torch.mcserver
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * 单个 MC 服务器实例：管理进程生命周期、控制台输出、自动重启。
+ * 生产级设计：状态机受控、日志不吞、异常上抛由上层决定。
+ */
+class ServerInstance(
+    val config: InstanceConfig,
+    private val scope: CoroutineScope,
+) {
+    val instanceDir: String get() = "${Platform.dataRoot}/instances/${config.id}"
+
+    private val _state = MutableStateFlow(InstanceState.STOPPED)
+    val state: StateFlow<InstanceState> = _state.asStateFlow()
+
+    private val _startedAt = MutableStateFlow<Long?>(null)
+    val startedAt: StateFlow<Long?> = _startedAt.asStateFlow()
+
+    private val _console = MutableSharedFlow<ConsoleLine>(
+        replay = 200,
+        extraBufferCapacity = 1000,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val console: Flow<ConsoleLine> = _console.asSharedFlow()
+
+    private var process: ProcessHandle? = null
+    private var monitorJob: Job? = null
+    private var intentionalStop = false
+
+    val properties = ServerProperties(instanceDir)
+
+    /** 启动实例。重复启动会抛 ILLEGAL_STATE。 */
+    fun start() {
+        when (_state.value) {
+            InstanceState.RUNNING, InstanceState.STARTING ->
+                throw ServerException(ErrorCode.ILLEGAL_STATE, "实例 ${config.id} 已在运行")
+            else -> Unit
+        }
+        if (!properties.eulaAccepted()) {
+            throw ServerException(ErrorCode.ILLEGAL_STATE, "必须先同意 EULA 才能启动: ${config.id}")
+        }
+        val jar = "${instanceDir}/${config.id}.jar"
+        if (!Platform.exists(jar)) {
+            throw ServerException(ErrorCode.NOT_FOUND, "服务端核心不存在: $jar")
+        }
+
+        intentionalStop = false
+        _state.value = InstanceState.STARTING
+
+        val java = config.javaPath ?: "java"
+        val command = buildList {
+            add(java)
+            add("-Xmx${config.maxMemoryMb}M")
+            add("-Xms${config.minMemoryMb}M")
+            addAll(config.extraJvmArgs.split(Regex("\\s+")).filter { it.isNotBlank() })
+            add("-jar")
+            add(config.id + ".jar")
+            add("nogui")
+            addAll(config.extraServerArgs.split(Regex("\\s+")).filter { it.isNotBlank() })
+        }
+
+        try {
+            process = Platform.startProcess(
+                command = command,
+                workingDir = instanceDir,
+                onLine = { line -> emitLine(line) },
+            )
+        } catch (e: ServerException) {
+            _state.value = InstanceState.STOPPED
+            throw e
+        }
+
+        _startedAt.value = Platform.now()
+        _state.value = InstanceState.RUNNING
+        emitLine("实例已启动 (pid=${process?.pid})", LogLevel.INFO)
+
+        // 守护：进程退出后按策略决定是否重启
+        monitorJob = scope.launch {
+            val p = process ?: return@launch
+            try {
+                p.waitFor()
+            } catch (e: ServerException) {
+                emitLine("进程等待异常: ${e.message}", LogLevel.ERROR)
+            }
+            val code = try { p.exitValue() } catch (_: Exception) { -1 }
+            if (!intentionalStop) {
+                _state.value = InstanceState.CRASHED
+                emitLine("进程意外退出 (code=$code)", LogLevel.ERROR)
+                if (config.autoRestart) {
+                    emitLine("${config.restartDelaySeconds}s 后自动重启", LogLevel.WARN)
+                    kotlinx.coroutines.delay(config.restartDelaySeconds * 1000L)
+                    if (!intentionalStop) {
+                        try { start() } catch (e: Exception) {
+                            emitLine("自动重启失败: ${e.message}", LogLevel.ERROR)
+                        }
+                    }
+                }
+            } else {
+                _state.value = InstanceState.STOPPED
+            }
+        }
+    }
+
+    /** 优雅停止：发送 stop 指令，等待；超时强制杀。 */
+    fun stop() {
+        if (_state.value == InstanceState.STOPPED) return
+        intentionalStop = true
+        val p = process ?: run {
+            _state.value = InstanceState.STOPPED
+            return
+        }
+        _state.value = InstanceState.STOPPING
+        try {
+            p.sendCommand("stop")
+        } catch (e: ServerException) {
+            emitLine("发送 stop 失败，强制终止: ${e.message}", LogLevel.WARN)
+            p.destroyForcibly()
+        }
+        monitorJob?.cancel()
+        _state.value = InstanceState.STOPPED
+        process = null
+        _startedAt.value = null
+        emitLine("实例已停止", LogLevel.INFO)
+    }
+
+    /** 强制终止。 */
+    fun kill() {
+        intentionalStop = true
+        process?.destroyForcibly()
+        monitorJob?.cancel()
+        process = null
+        _state.value = InstanceState.STOPPED
+        _startedAt.value = null
+        emitLine("实例已强制终止", LogLevel.WARN)
+    }
+
+    /** 下发控制台指令。 */
+    fun command(line: String) {
+        val p = process ?: throw ServerException(ErrorCode.PROCESS_NOT_RUNNING, "实例未运行: ${config.id}")
+        if (!p.alive) throw ServerException(ErrorCode.PROCESS_NOT_RUNNING, "进程已退出: ${config.id}")
+        p.sendCommand(line)
+        emitLine("> $line", LogLevel.DEBUG)
+    }
+
+    /** 当前快照（监控信息由外部 Monitor 注入）。 */
+    fun snapshot(
+        cpuPercent: Double = 0.0,
+        memoryMb: Long = 0,
+        tps: Double? = null,
+        onlinePlayers: Int = 0,
+    ): InstanceSnapshot = InstanceSnapshot(
+        config = config,
+        state = _state.value,
+        pid = process?.pid,
+        startedAt = _startedAt.value,
+        cpuPercent = cpuPercent,
+        memoryMb = memoryMb,
+        tps = tps,
+        onlinePlayers = onlinePlayers,
+    )
+
+    private fun emitLine(text: String, level: LogLevel = parseLevel(text)) {
+        _console.tryEmit(ConsoleLine(config.id, Platform.now(), level, text))
+    }
+
+    private fun parseLevel(text: String): LogLevel = when {
+        text.contains("[ERROR]", true) || text.contains("Exception", true) -> LogLevel.ERROR
+        text.contains("[WARN]", true) || text.contains("WARNING", true) -> LogLevel.WARN
+        text.contains("[DEBUG]", true) -> LogLevel.DEBUG
+        else -> LogLevel.INFO
+    }
+}

@@ -1,0 +1,85 @@
+package com.torch.mcserver
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** 备份管理：对实例目录打包成 zip（保留 world / 配置 / 插件），记录元信息。 */
+class BackupManager(private val registry: InstanceRegistry) {
+    private val backupRoot: String get() = "${Platform.dataRoot}/backups"
+
+    private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
+    private val metaPath get() = "$backupRoot/index.json"
+
+    @Serializable
+    data class BackupRecord(
+        val id: String,
+        val instanceId: String,
+        val createdAt: Long,
+        val sizeBytes: Long,
+        val fileName: String,
+    )
+
+    fun list(instanceId: String? = null): List<BackupRecord> {
+        if (!Platform.exists(metaPath)) return emptyList()
+        return try {
+            val all = json.decodeFromString<List<BackupRecord>>(Platform.readText(metaPath))
+            if (instanceId == null) all else all.filter { it.instanceId == instanceId }
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "读取备份索引失败: ${e.message}", e)
+        }
+    }
+
+    /** 创建备份。运行中的实例建议先 stop 再备份以保证一致性。 */
+    fun create(instance: ServerInstance): BackupRecord {
+        if (instance.state.value == InstanceState.RUNNING) {
+            throw ServerException(ErrorCode.ILLEGAL_STATE, "请先停止实例再备份: ${instance.config.id}")
+        }
+        Platform.mkdirs(backupRoot)
+        val id = "${instance.config.id}-${Platform.now()}"
+        val fileName = "$id.zip"
+        val dest = "$backupRoot/$fileName"
+        try {
+            Platform.compressToZip(instance.instanceDir, dest)
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "备份失败: ${e.message}", e)
+        }
+        val record = BackupRecord(
+            id = id,
+            instanceId = instance.config.id,
+            createdAt = Platform.now(),
+            sizeBytes = Platform.fileSize(dest),
+            fileName = fileName,
+        )
+        val all = list().toMutableList()
+        all.add(record)
+        try {
+            Platform.writeText(metaPath, json.encodeToString(all))
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "写入备份索引失败: ${e.message}", e)
+        }
+        return record
+    }
+
+    /** 恢复到指定实例目录（会先清空目标目录）。 */
+    fun restore(record: BackupRecord, targetInstance: ServerInstance) {
+        if (targetInstance.state.value != InstanceState.STOPPED) {
+            throw ServerException(ErrorCode.ILLEGAL_STATE, "恢复前实例必须停止")
+        }
+        val src = "$backupRoot/${record.fileName}"
+        if (!Platform.exists(src)) throw ServerException(ErrorCode.NOT_FOUND, "备份文件不存在: $src")
+        try {
+            Platform.deleteRecursively(targetInstance.instanceDir)
+            Platform.mkdirs(targetInstance.instanceDir)
+            Platform.extractZip(src, targetInstance.instanceDir)
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "恢复失败: ${e.message}", e)
+        }
+    }
+
+    fun delete(record: BackupRecord) {
+        Platform.delete("$backupRoot/${record.fileName}")
+        val all = list().filterNot { it.id == record.id }
+        Platform.writeText(metaPath, json.encodeToString(all))
+    }
+}

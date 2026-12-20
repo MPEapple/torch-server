@@ -1,0 +1,72 @@
+package com.torch.mcserver
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/** 玩家管理：白名单、OP、封禁。直接操作服务端原生 JSON 文件。 */
+class PlayerManager(private val instanceDir: String) {
+    private val whiteListPath get() = "$instanceDir/whitelist.json"
+    private val opsPath get() = "$instanceDir/ops.json"
+    private val bannedPath get() = "$instanceDir/banned-players.json"
+
+    @Serializable
+    data class Player(
+        val uuid: String,
+        val name: String,
+        val level: Int? = null,
+    )
+
+    private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
+
+    private fun readList(path: String): MutableList<Player> {
+        if (!Platform.exists(path)) return mutableListOf()
+        return try {
+            json.decodeFromString<List<Player>>(Platform.readText(path)).toMutableList()
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "读取玩家列表失败: ${e.message}", e)
+        }
+    }
+
+    private fun writeList(path: String, list: List<Player>) {
+        try {
+            Platform.writeText(path, json.encodeToString(list))
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "写入玩家列表失败: ${e.message}", e)
+        }
+    }
+
+    fun whiteList(): List<Player> = readList(whiteListPath)
+    fun ops(): List<Player> = readList(opsPath)
+    fun banned(): List<Player> = readList(bannedPath)
+
+    fun addWhitelist(uuid: String, name: String) {
+        val list = readList(whiteListPath)
+        if (list.none { it.uuid == uuid }) { list.add(Player(uuid, name)); writeList(whiteListPath, list) }
+    }
+
+    fun removeWhitelist(uuid: String) {
+        writeList(whiteListPath, readList(whiteListPath).filterNot { it.uuid == uuid })
+    }
+
+    fun addOp(uuid: String, name: String, level: Int = 4) {
+        val list = readList(opsPath)
+        val existing = list.firstOrNull { it.uuid == uuid }
+        if (existing == null) list.add(Player(uuid, name, level))
+        else list[list.indexOf(existing)] = existing.copy(level = level)
+        writeList(opsPath, list)
+    }
+
+    fun removeOp(uuid: String) {
+        writeList(opsPath, readList(opsPath).filterNot { it.uuid == uuid })
+    }
+
+    fun ban(uuid: String, name: String) {
+        val list = readList(bannedPath)
+        if (list.none { it.uuid == uuid }) { list.add(Player(uuid, name)); writeList(bannedPath, list) }
+    }
+
+    fun unban(uuid: String) {
+        writeList(bannedPath, readList(bannedPath).filterNot { it.uuid == uuid })
+    }
+}
