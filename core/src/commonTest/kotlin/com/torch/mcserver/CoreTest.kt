@@ -12,6 +12,19 @@ class CoreTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Test
+    fun coreIconsMapped() {
+        // 每个核心都有非空图标，且不同核心图标不同（避免全是一个默认图标）
+        val paper = CoreIcons.forCore("Paper", CoreCatalog.Category.PURE)
+        val purpur = CoreIcons.forCore("Purpur", CoreCatalog.Category.PURE)
+        val vanilla = CoreIcons.forCore("Vanilla", CoreCatalog.Category.VANILLA)
+        assertTrue(paper.isNotBlank())
+        assertTrue(paper != purpur)
+        assertTrue(vanilla.isNotBlank())
+        // 版本图标：正式版 / 快照 不同
+        assertTrue(CoreIcons.forVersion("1.20.1") != CoreIcons.forVersion("24w12a"))
+    }
+
+    @Test
     fun coreTypeParsing() {
         assertEquals(CoreType.PAPER, CoreType.fromId("paper"))
         assertEquals(CoreType.VANILLA, CoreType.fromId("VANILLA"))
