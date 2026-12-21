@@ -20,6 +20,8 @@ class TorchServer(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob()),
 ) {
     val downloader = CoreDownloader()
+    /** 核心目录：三层选择（核心 → 版本 → 构建），三源兼容（FastMirror/BMCL/PaperMC）。 */
+    val catalog = CoreCatalog()
     val registry = InstanceRegistry(scope)
     val backups = BackupManager(registry)
     val scheduler = Scheduler(registry, backups, scope)
@@ -75,6 +77,47 @@ class TorchServer(
                 port = config.port,
                 maxPlayers = 20,
                 onlineMode = true,
+            ),
+        )
+        _events.emit(ServerEvent.InstanceInstalled(instance.config))
+        return instance
+    }
+
+    /**
+     * 按用户所选的三层构建安装（核心 → 版本 → 构建）。
+     * 走 CoreCatalog.resolve 解析三源直链，支持 FastMirror 的全部核心、
+     * BMCL 原版、PaperMC 官方 Paper。火把接入时用：
+     *   catalog.listCores() → catalog.listVersions(core) → catalog.listBuilds(core, v) → installFromBuild(build)
+     */
+    suspend fun installFromBuild(
+        name: String,
+        build: CoreCatalog.Build,
+        maxMemoryMb: Int = 2048,
+        onProgress: (DownloadProgress) -> Unit = {},
+    ): ServerInstance {
+        // CoreType 只覆盖主流核心；Purpur/Folia 等 FastMirror 核心分类归到原版系。
+        // 分类只影响启动参数与展示，实际下载走 build.core 名字，不影响正确性。
+        val coreType = CoreType.entries.firstOrNull { it.id.equals(build.core, ignoreCase = true) }
+            ?: CoreType.VANILLA
+        val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(20)
+        val id = "$slug-${build.mcVersion}-${build.core}".lowercase()
+            .replace(Regex("[^a-z0-9-]+"), "-")
+        val config = InstanceConfig(
+            id = id, name = name, version = build.mcVersion,
+            coreType = coreType, coreName = build.core, maxMemoryMb = maxMemoryMb,
+        )
+        val instance = try {
+            registry.create(config)
+        } catch (e: ServerException) {
+            if (e.code == ErrorCode.ALREADY_EXISTS) return registry.get(id)
+            throw e
+        }
+        val artifact = catalog.resolve(build)
+        downloader.download(artifact.url, artifact.sha1, instance.instanceDir, onProgress, jarName = coreJarName(id))
+        instance.properties.write(
+            ServerProperties.Values(
+                motd = "由 Torch Server 托管", port = config.port,
+                maxPlayers = 20, onlineMode = true,
             ),
         )
         _events.emit(ServerEvent.InstanceInstalled(instance.config))

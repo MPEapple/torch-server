@@ -3,6 +3,10 @@ package com.torch.mcserver
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * MC 服务端核心下载器。
@@ -20,7 +24,7 @@ class CoreDownloader(
         }
 
         const val MOJANG_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
-        const val PAPER_API = "https://api.papermc.io/v2/projects/paper"
+        const val PAPERMC_API = "https://fill.papermc.io/v3"
         const val FABRIC_API = "https://meta.fabricmc.net/v2"
         const val FORGE_API = "https://files.minecraftforge.net/net/minecraftforge/forge"
         const val NEOFORGE_API = "https://maven.neoforged.net/api/maven"
@@ -63,11 +67,20 @@ class CoreDownloader(
         destDir: String,
         onProgress: (DownloadProgress) -> Unit,
         jarName: String = artifact.fileName,
+    ): String = download(artifact.url, artifact.sha1, destDir, onProgress, jarName)
+
+    /** 按直链下载（供 CoreCatalog 等其它目录源复用，不依赖 CoreArtifact 类型）。 */
+    suspend fun download(
+        url: String,
+        sha1: String?,
+        destDir: String,
+        onProgress: (DownloadProgress) -> Unit,
+        jarName: String,
     ): String {
         Platform.mkdirs(destDir)
         val dest = "$destDir/$jarName"
-        HttpClientFactory.download(artifact.url, dest, onProgress)
-        artifact.sha1?.let { expected ->
+        HttpClientFactory.download(url, dest, onProgress)
+        sha1?.let { expected ->
             val actual = sha1Of(dest)
             if (!expected.equals(actual, ignoreCase = true)) {
                 Platform.delete(dest)
@@ -93,14 +106,20 @@ class CoreDownloader(
     }
 
     private suspend fun resolvePaper(version: String): CoreArtifact {
-        // Paper API: /versions/{v}/builds → 取最新 successful build
-        val builds = HttpClientFactory.getString("$PAPER_API/versions/$version/builds")
-        val list = safeDecode<PaperBuilds>(builds)
-        val build = list.builds?.filter { it.status.equals("success", true) }?.maxByOrNull { it.build }
+        // PaperMC v3 (Fill) API：老 api.papermc.io/v2 已于 2026-07 下线（返回 sunset）。
+        // builds 是降序数组，第一个即最新；直链在 downloads["server:default"]。
+        val text = HttpClientFactory.getString("$PAPERMC_API/projects/paper/versions/$version/builds?limit=1")
+        val arr = json.parseToJsonElement(text).jsonArray
+        val first = arr.firstOrNull()
             ?: throw ServerException(ErrorCode.NOT_FOUND, "Paper 版本 $version 无可用构建")
-        val jar = build.downloads?.application
-            ?: throw ServerException(ErrorCode.NOT_FOUND, "Paper 构建无 application 下载项")
-        return CoreArtifact(jar.url, jar.sha1, jar.name, version, CoreType.PAPER)
+        val dl = first.jsonObject["downloads"]?.jsonObject?.get("server:default")?.jsonObject
+            ?: throw ServerException(ErrorCode.NOT_FOUND, "Paper 构建无 server:default 下载项")
+        val url = dl["url"]?.jsonPrimitive?.content
+            ?: throw ServerException(ErrorCode.NOT_FOUND, "Paper 构建缺下载直链")
+        val name = dl["name"]?.jsonPrimitive?.content ?: "paper-$version.jar"
+        val sha1 = dl["checksums"]?.jsonObject?.get("sha1")?.jsonPrimitive?.contentOrNull
+            ?: first.jsonObject["sha1"]?.jsonPrimitive?.contentOrNull
+        return CoreArtifact(url, sha1, name, version, CoreType.PAPER)
     }
 
     private suspend fun resolveSpigot(version: String): CoreArtifact {
@@ -166,15 +185,6 @@ class CoreDownloader(
 @Serializable private data class MojangVersion(val downloads: MojangDownloads?)
 @Serializable private data class MojangDownloads(val server: MojangDownloadItem?)
 @Serializable private data class MojangDownloadItem(val url: String, val sha1: String)
-
-@Serializable private data class PaperBuilds(val builds: List<PaperBuild>?)
-@Serializable private data class PaperBuild(
-    val build: Int,
-    val status: String,
-    val downloads: PaperDownloads?,
-)
-@Serializable private data class PaperDownloads(val application: PaperArtifact?)
-@Serializable private data class PaperArtifact(val name: String, val url: String, val sha1: String)
 
 @Serializable private data class FabricLoader(
     val version: String,

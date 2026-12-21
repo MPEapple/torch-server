@@ -32,6 +32,8 @@ data class InstanceConfig(
     val name: String,
     val version: String,
     val coreType: CoreType,
+    /** FastMirror 等源的实际核心名（如 Purpur / Folia），CoreType 装不下时用这个记录。 */
+    val coreName: String = coreType.id,
     val maxMemoryMb: Int = 2048,
     val minMemoryMb: Int = 512,
     val port: Int = 25565,

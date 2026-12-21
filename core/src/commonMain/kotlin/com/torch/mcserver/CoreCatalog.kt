@@ -19,10 +19,15 @@ import kotlinx.serialization.json.jsonPrimitive
 class CoreCatalog(
     private val json: kotlinx.serialization.json.Json = CoreDownloader.DEFAULT_JSON,
 ) {
+    /** 当前实际生效的源（自动探测结果：FastMirror → BMCLAPI → PaperMC）。 */
+    var activeSource: Source = Source.FASTMIRROR
+        private set
+
     /** 数据源。 */
     enum class Source(val label: String) {
         FASTMIRROR("FastMirror"),
         BMCLAPI("BMCLAPI"),
+        PAPERMC("PaperMC"),
     }
 
     /** 核心分类。 */
@@ -90,51 +95,86 @@ class CoreCatalog(
         const val FM_DOWNLOAD = "https://download.fastmirror.net/download"
         const val BMCL_HOST = "https://bmclapi2.bangbang93.com"
         const val MOJANG_MANIFEST_FALLBACK = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
+        // PaperMC 官方 v3 (Fill) API —— 老 api.papermc.io/v2 已于 2026-07 下线。
+        const val PAPERMC_API = "https://fill.papermc.io/v3"
     }
 
-    /** 1) 列核心：FastMirror 优先，失败回退 BMCL 的原版核心。 */
+    /**
+     * 1) 列核心。自动按 FastMirror → BMCLAPI → PaperMC 优先级探测，
+     * 第一个成功的源生效，按该源的数据格式解析。每个核心都带 [Core.source]，
+     * activeSource 记录本次实际生效的源。
+     */
     suspend fun listCores(): List<Core> {
-        val fast = try {
-            val text = HttpClientFactory.getString(FM_API)
-            val root = json.parseToJsonElement(text).jsonObject
-            val arr = root["data"]?.jsonArray ?: emptyList()
-            arr.mapNotNull { el ->
-                val o = el.jsonObject
-                val name = o["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                val cat = Category.fromId(o["tag"]?.jsonPrimitive?.contentOrNull)
-                val versions = o["mc_versions"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
-                Core(
-                    name = name,
-                    category = cat,
-                    icon = CoreIcons.forCore(name, cat),
-                    homepage = o["homepage"]?.jsonPrimitive?.contentOrNull,
-                    recommended = o["recommend"]?.jsonPrimitive?.contentOrNull?.toBoolean() ?: false,
-                    source = Source.FASTMIRROR,
-                    mcVersions = versions,
-                )
+        val order = listOf(Source.FASTMIRROR, Source.BMCLAPI, Source.PAPERMC)
+        for (source in order) {
+            val cores = try {
+                when (source) {
+                    Source.FASTMIRROR -> listFastCores()
+                    Source.BMCLAPI -> listBmclCores()
+                    Source.PAPERMC -> listPaperCores()
+                }
+            } catch (t: Throwable) {
+                emptyList() // 有意降级：该源不可用，交给下一个
             }
-        } catch (e: Exception) {
-            emptyList() // 源不可用时回退，不吞：这里是有意降级，下面会给 BMCL 核心
+            if (cores.isNotEmpty()) {
+                activeSource = source
+                return cores
+            }
         }
-        if (fast.isNotEmpty()) return fast
-        // BMCL 兜底：只提供原版核心
+        throw ServerException(ErrorCode.NETWORK_ERROR, "三个数据源都不可用，无法列出核心")
+    }
+
+    /** FastMirror 格式：data 是核心数组，tag 分类，mc_versions 版本列表。 */
+    private suspend fun listFastCores(): List<Core> {
+        val text = HttpClientFactory.getString(FM_API)
+        val root = json.parseToJsonElement(text).jsonObject
+        val arr = root["data"]?.jsonArray ?: emptyList()
+        return arr.mapNotNull { el ->
+            val o = el.jsonObject
+            val name = o["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val cat = Category.fromId(o["tag"]?.jsonPrimitive?.contentOrNull)
+            val versions = o["mc_versions"]?.jsonArray?.map { it.jsonPrimitive.content } ?: emptyList()
+            Core(
+                name = name, category = cat,
+                icon = CoreIcons.forCore(name, cat),
+                homepage = o["homepage"]?.jsonPrimitive?.contentOrNull,
+                recommended = o["recommend"]?.jsonPrimitive?.contentOrNull?.toBoolean() ?: false,
+                source = Source.FASTMIRROR, mcVersions = versions,
+            )
+        }
+    }
+
+    /** BMCLAPI 格式：只有原版，版本从 version_manifest 拿。 */
+    private suspend fun listBmclCores(): List<Core> = listOf(
+        Core(
+            name = "Vanilla", category = Category.VANILLA,
+            icon = CoreIcons.forCore("Vanilla", Category.VANILLA),
+            source = Source.BMCLAPI, mcVersions = listBmclVersions(), recommended = true,
+        ),
+    )
+
+    /** PaperMC 格式：v3 projects 接口，项目一个（Paper），版本从项目元数据拿。 */
+    private suspend fun listPaperCores(): List<Core> {
+        val versions = listPaperVersions("Paper")
         return listOf(
             Core(
-                name = "Vanilla",
-                category = Category.VANILLA,
-                icon = CoreIcons.forCore("Vanilla", Category.VANILLA),
-                source = Source.BMCLAPI,
-                mcVersions = listBmclVersions(),
+                name = "Paper", category = Category.PURE,
+                icon = CoreIcons.forCore("Paper", Category.PURE),
+                source = Source.PAPERMC, mcVersions = versions, recommended = true,
             ),
         )
     }
 
     /** 2) 列某核心的 MC 版本（带图标）。 */
     suspend fun listVersions(core: Core): List<Version> {
-        val versions = if (core.source == Source.FASTMIRROR && core.mcVersions.isNotEmpty()) {
-            core.mcVersions
-        } else {
-            listBmclVersions()
+        val versions = when {
+            core.mcVersions.isNotEmpty() -> core.mcVersions // 三个源列核心时已带版本，直接用
+            core.source == Source.PAPERMC -> try {
+                listPaperVersions(core.name)
+            } catch (t: Throwable) {
+                listBmclVersions()
+            }
+            else -> listBmclVersions()
         }
         return versions.map { v ->
             Version(
@@ -147,14 +187,27 @@ class CoreCatalog(
         }
     }
 
-    /** 3) 列某核心某版本的构建。FastMirror 有构建列表；BMCL 只有原版 release 一个。 */
-    suspend fun listBuilds(core: Core, mcVersion: String): List<Build> {
-        if (core.source == Source.BMCLAPI) {
-            return listOf(
-                Build(core.name, mcVersion, "release", null, null, Source.BMCLAPI),
-            )
-        }
-        val url = "$FM_API/${core.name}/$mcVersion?offset=0&limit=50"
+    /** PaperMC v3 版本列表：versions 是 {分组:[版本]} 字典，展平成新→旧。 */
+    private suspend fun listPaperVersions(core: String): List<String> {
+        val project = core.lowercase()
+        val text = HttpClientFactory.getString("$PAPERMC_API/projects/$project")
+        val versions = json.parseToJsonElement(text).jsonObject["versions"]?.jsonObject
+            ?: throw ServerException(ErrorCode.NOT_FOUND, "PaperMC 项目无版本列表: $project")
+        return versions.values.flatMap { group ->
+            group.jsonArray.map { it.jsonPrimitive.content }
+        }.take(80)
+    }
+
+    /** 3) 列某核心某版本的构建。FastMirror/PaperMC 有构建列表；BMCL 只有原版 release 一个。 */
+    suspend fun listBuilds(core: Core, mcVersion: String): List<Build> = when (core.source) {
+        Source.BMCLAPI -> listOf(Build(core.name, mcVersion, "release", null, null, Source.BMCLAPI))
+        Source.PAPERMC -> listPaperBuilds(core.name, mcVersion)
+        Source.FASTMIRROR -> listFastBuilds(core.name, mcVersion)
+    }
+
+    /** FastMirror 构建列表。 */
+    private suspend fun listFastBuilds(core: String, mcVersion: String): List<Build> {
+        val url = "$FM_API/$core/$mcVersion?offset=0&limit=50"
         val text = HttpClientFactory.getString(url)
         val root = json.parseToJsonElement(text).jsonObject
         val arr = root["data"]?.jsonObject?.get("builds")?.jsonArray ?: emptyList()
@@ -162,9 +215,7 @@ class CoreCatalog(
             val o = el.jsonObject
             val build = o["core_version"]?.jsonPrimitive?.content ?: return@mapNotNull null
             Build(
-                core = core.name,
-                mcVersion = mcVersion,
-                build = build,
+                core = core, mcVersion = mcVersion, build = build,
                 sha1 = o["sha1"]?.jsonPrimitive?.contentOrNull,
                 updateTime = o["update_time"]?.jsonPrimitive?.contentOrNull,
                 source = Source.FASTMIRROR,
@@ -172,32 +223,65 @@ class CoreCatalog(
         }
     }
 
+    /**
+     * PaperMC v3 (Fill) 构建列表：返回降序数组，id 是构建号，
+     * 直链在 downloads["server:default"].url。这里先存 build id，resolve 时再取直链。
+     */
+    private suspend fun listPaperBuilds(core: String, mcVersion: String): List<Build> {
+        val project = core.lowercase()
+        val url = "$PAPERMC_API/projects/$project/versions/$mcVersion/builds?limit=50"
+        val text = HttpClientFactory.getString(url)
+        val arr = json.parseToJsonElement(text).jsonArray
+        return arr.mapNotNull { el ->
+            val o = el.jsonObject
+            val id = o["id"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            // v3 直接给了 server:default 的下载 url，我们把它放在 sha1 之外的字段不合适，
+            // 因此 resolve 时按 build id 重新查；这里只存 id/time。
+            Build(
+                core = core, mcVersion = mcVersion, build = id,
+                sha1 = null,
+                updateTime = o["time"]?.jsonPrimitive?.contentOrNull,
+                source = Source.PAPERMC,
+            )
+        }
+    }
+
     /** 4) 解析用户所选构建的下载地址。 */
-    suspend fun resolve(build: Build): Artifact {
-        if (build.source == Source.BMCLAPI) {
+    suspend fun resolve(build: Build): Artifact = when (build.source) {
+        Source.BMCLAPI -> {
             // 原版 server.jar：从 BMCL 的 manifest 找 sha1，再拼镜像直链
-            val artifact = CoreDownloader.DEFAULT_JSON.let { j ->
-                // 复用 CoreDownloader 的原版解析，但强制走 BMCL manifest
-                resolveVanillaFromBmcl(build.mcVersion, j)
-            }
-            return Artifact(
+            val artifact = resolveVanillaFromBmcl(build.mcVersion, json)
+            Artifact(
                 url = artifact.url,
                 sha1 = artifact.sha1,
                 fileName = "server-${build.mcVersion}.jar",
-                core = build.core,
-                mcVersion = build.mcVersion,
-                build = build.build,
+                core = build.core, mcVersion = build.mcVersion, build = build.build,
                 source = Source.BMCLAPI,
             )
         }
-        val url = "$FM_DOWNLOAD/${build.core}/${build.mcVersion}/${build.build}"
-        return Artifact(
-            url = url,
+        Source.PAPERMC -> {
+            // PaperMC v3：按 build id 查 downloads["server:default"].url
+            val project = build.core.lowercase()
+            val url = "$PAPERMC_API/projects/$project/versions/${build.mcVersion}/builds/${build.build}"
+            val text = HttpClientFactory.getString(url)
+            val o = json.parseToJsonElement(text).jsonObject
+            val dl = o["downloads"]?.jsonObject?.get("server:default")?.jsonObject
+                ?: throw ServerException(ErrorCode.NOT_FOUND, "PaperMC 构建缺少下载项: $url")
+            val downloadUrl = dl["url"]?.jsonPrimitive?.content
+                ?: throw ServerException(ErrorCode.NOT_FOUND, "PaperMC 构建缺少下载直链")
+            val sha1 = dl["checksums"]?.jsonObject?.get("sha1")?.jsonPrimitive?.contentOrNull
+            Artifact(
+                url = downloadUrl, sha1 = sha1,
+                fileName = "${build.core}-${build.mcVersion}-${build.build}.jar",
+                core = build.core, mcVersion = build.mcVersion, build = build.build,
+                source = Source.PAPERMC,
+            )
+        }
+        Source.FASTMIRROR -> Artifact(
+            url = "$FM_DOWNLOAD/${build.core}/${build.mcVersion}/${build.build}",
             sha1 = build.sha1,
             fileName = "${build.core}-${build.mcVersion}-${build.build}.jar",
-            core = build.core,
-            mcVersion = build.mcVersion,
-            build = build.build,
+            core = build.core, mcVersion = build.mcVersion, build = build.build,
             source = Source.FASTMIRROR,
         )
     }

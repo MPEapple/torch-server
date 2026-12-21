@@ -25,6 +25,16 @@ class CoreTest {
     }
 
     @Test
+    fun threeSourcesSupported() {
+        // 三源兼容：FastMirror / BMCL / PaperMC 都要在枚举里。
+        val labels = CoreCatalog.Source.entries.map { it.label }
+        assertTrue("FastMirror" in labels)
+        assertTrue("BMCLAPI" in labels)
+        assertTrue("PaperMC" in labels)
+        assertEquals(3, CoreCatalog.Source.entries.size)
+    }
+
+    @Test
     fun coreJarNameContract() {
         // 下载落盘名与启动查找名必须一致：这是评测指出的致命 bug，锁死契约防回归。
         val id = "paper-1.20.1-paper"
