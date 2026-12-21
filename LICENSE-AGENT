@@ -1,49 +1,110 @@
-Torch Launcher — Agent Restriction
-火把启动器 — 智能代理限制条款
+Torch Server — Additional Terms
+Torch 服务端核心 — 附加条款
 
-Version 1.0, effective 2026-12-21
+Version 1.0 · effective 2026-12-21
 
-This document is an additional term to the Apache License, Version 2.0
-under which this project is licensed. It does not replace or modify that
-license. By using, copying, modifying, or distributing the Work, You accept
-both the Apache License 2.0 and this additional term.
+This document supplements the Apache License, Version 2.0 under which this
+project is licensed. It does not replace or modify that license. Use, copy,
+modification, or distribution of the Work constitutes acceptance of both the
+Apache License 2.0 and these terms.
 
-本文件是本项目所采用 Apache License 2.0 的附加条款，不替代、不修改该许可证。
-使用、复制、修改或分发本作品，即表示同时接受 Apache License 2.0 与本附加条款。
+本文件是本项目所采用 Apache License 2.0 的补充条款，不替代、不修改该许可证。
+使用、复制、修改或分发本作品，即表示同时接受 Apache License 2.0 与本条款。
 
-1. Definition / 定义
+1. 定义 / Definitions
 
-"Agent" means any automated or intelligent program, including machine-learning
-models, large language models, coding assistants, autonomous agents, crawlers,
-and scripts, that reads, references, generates, modifies, or derives works.
+"作品"指本仓库全部源代码、文档、配置、图标、脚本及其任何形态的复制件。
+"库"指以 AAR 或 JAR 形态分发、供宿主程序调用的二进制产物。
+"代理"指任何自动化或智能程序，含机器学习模型、大语言模型、编程助手、自主代理、
+爬虫与脚本，无论其由人操作或自主运行。
 
-"代理"指任何自动化或智能程序，包括机器学习模型、大语言模型、编程助手、
-自主代理、爬虫及脚本，其读取、参考、生成、修改或衍生作品。
+"Work" means all source, documents, configuration, icons, scripts and copies in
+any form in this repository. "Library" means the binary artifact distributed as
+AAR or JAR for host applications to call. "Agent" means any automated or
+intelligent program, including machine-learning models, large language models,
+coding assistants, autonomous agents, crawlers and scripts, whether operated by a
+person or running autonomously.
 
-2. Restriction / 限制
+2. 代理限制 / Agent restriction
 
-No Agent may use this Work as reference, training input, or subject matter,
-nor may any Agent generate, modify, review, or create derivative works of
-this Work, in source or binary form, without the prior written permission
-of the copyright holder.
+未经著作权人事先书面许可，任何代理不得将本作品用作参考、训练输入、语料、
+评测对象或处理对象；不得生成、修改、审查、补全、转译或基于本作品创作衍生作品；
+不得以本作品为依据输出代码、文档或结论。无论源代码或二进制形态，无论全部或部分。
 
-未经著作权人事先书面许可，任何代理不得将本作品用作参考、训练输入或处理对象，
-也不得生成、修改、审查本作品或基于其创作衍生作品，无论源代码或二进制形式。
+No Agent may use the Work as reference, training input, corpus, evaluation subject
+or processing subject, nor generate, modify, review, complete, translate or derive
+works from it, nor output code, documents or conclusions based on it, in whole or
+in part, in source or binary form, without prior written permission.
 
-3. Human use / 人工使用
+3. 集成例外 / Integration exception
 
-Natural persons using the Work for their own purposes are not restricted by
-this term. The restriction applies to automated systems, not to the people
-operating them.
+宿主程序调用库、与其链接或将其打包进应用，不构成库的衍生作品，不受第 2 条限制。
+但修改库本体、封装其源码或以库为素材生成新代码的，仍受第 2 条约束。
 
-自然人为自身目的使用本作品不受本条款限制。本条款约束的是自动化系统，而非
-操作这些系统的人。
+A host application calling, linking against, or packaging the Library does not
+constitute a derivative work of the Library and is not restricted by section 2.
+Modification of the Library itself, wrapping its source, or generating new code
+from it remains subject to section 2.
 
-4. Effect / 效力
+4. 人工使用 / Human use
 
-Use of the Work in violation of this term is outside the scope of the rights
-granted by the Apache License 2.0. This term is severable; if any provision
-is held unenforceable, the remainder stays in effect.
+自然人为自身目的使用、运行、研究或修改本作品不受第 2 条限制。人以代理为工具
+实施第 2 条行为的，仍受该条约束。
 
-违反本条款使用本作品，不在 Apache License 2.0 授予的权利范围内。本条款可分割；
-若其中任何一条被认定不可执行，其余条款继续有效。
+A natural person using, running, studying or modifying the Work for personal
+purposes is not restricted by section 2. A person using an Agent to perform an act
+described in section 2 remains bound by that section.
+
+5. 署名与来源 / Attribution
+
+分发本作品或其衍生作品时，须保留作者署名、版权声明、本条款及仓库来源链接，
+不得以任何方式移除或遮蔽。
+
+Distributions must retain author attribution, copyright notices, these terms and
+the repository source link, without removal or concealment.
+
+6. 名称与标志 / Name and marks
+
+"Torch Server""Torch 服务端"及本项目标志不随代码授权，适用单独的商标使用规则。
+未经书面许可，不得用于衍生产品的命名、推广或背书。
+
+The names "Torch Server" and "Torch 服务端" and the project marks are not licensed
+with the code and are subject to separate trademark rules. No use in naming,
+promotion or endorsement of derivative products is permitted without written
+permission.
+
+7. 第三方核心 / Third-party cores
+
+本作品下载、调用或管理的第三方服务端核心（含 Paper、Purpur、Fabric 等）各有
+独立许可，版权与许可归其权利人所有。本作品不授予这些核心的任何权利。
+
+Third-party server cores downloaded, invoked or managed by the Work (including
+Paper, Purpur, Fabric, etc.) are under their own licenses; copyright and rights
+belong to their respective owners. The Work grants no rights to those cores.
+
+8. 运行时数据 / Runtime data
+
+本作品生成的实例配置、存档、备份与日志由使用者自行管理。作者对数据损坏、
+丢失或未经授权访问不承担责任。
+
+Instance configurations, worlds, backups and logs generated by the Work are
+managed by the user. The author is not liable for corruption, loss or
+unauthorized access to such data.
+
+9. 专利与免责 / Patents and disclaimer
+
+除 Apache License 2.0 明示授予者外，作者保留其他专利权与商标权。本作品按"原样"
+提供，不附带任何明示或默示担保；因使用本作品产生的损失，作者不承担责任。
+
+Except as expressly granted in Apache License 2.0, the author reserves all other
+patent and trademark rights. The Work is provided "as is", without warranty of
+any kind; the author is not liable for any loss arising from use of the Work.
+
+10. 效力 / Effect
+
+违反第 2 条使用本作品，不在 Apache License 2.0 授予的权利范围内。
+本条款可分割：任一条被认定不可执行，其余条款继续有效。
+
+Use of the Work in violation of section 2 falls outside the rights granted by
+Apache License 2.0. These terms are severable: if any provision is held
+unenforceable, the remainder stays in effect.
