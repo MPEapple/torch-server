@@ -395,7 +395,9 @@ private fun HostMainScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("已有服务端", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Wood)
                 Spacer(Modifier.width(8.dp))
-                TextButton(onClick = { vm.refreshExistingInstances() }) { Text("刷新", fontSize = 12.sp, color = WoodSoft) }
+                TextButton(onClick = { vm.refreshExistingInstances() }) {
+                    Text("刷新", fontSize = 12.sp, color = WoodSoft)
+                }
             }
             state.existingInstances.forEach { cfg ->
                 val active = cfg.id == state.activeInstanceId
@@ -408,7 +410,10 @@ private fun HostMainScreen(
                 ) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                         Text(cfg.name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Wood)
-                        Text("${cfg.version} · ${cfg.coreName} · ${cfg.maxMemoryMb}MB", fontSize = 12.sp, color = WoodSoft)
+                        Text(
+                            "${cfg.version} · ${cfg.coreName} · ${cfg.maxMemoryMb}MB",
+                            fontSize = 12.sp, color = WoodSoft,
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -423,9 +428,15 @@ private fun HostMainScreen(
         )
 
         Spacer(Modifier.height(10.dp))
-        Picker("服务端核心", state.selectedCore?.name ?: "选择核心", state.cores.map { it.name }) { vm.selectCore(state.cores[it]) }
-        Picker("MC 版本", state.selectedVersion?.mcVersion ?: "选择版本", state.versions.map { it.mcVersion }) { vm.selectVersion(state.versions[it]) }
-        Picker("构建", state.selectedBuild?.build ?: "选择构建", state.builds.map { it.build }) { vm.selectBuild(state.builds[it]) }
+        Picker("服务端核心", state.selectedCore?.name ?: "选择核心", state.cores.map { it.name }) {
+            vm.selectCore(state.cores[it])
+        }
+        Picker("MC 版本", state.selectedVersion?.mcVersion ?: "选择版本", state.versions.map { it.mcVersion }) {
+            vm.selectVersion(state.versions[it])
+        }
+        Picker("构建", state.selectedBuild?.build ?: "选择构建", state.builds.map { it.build }) {
+            vm.selectBuild(state.builds[it])
+        }
 
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { vm.toggleEula() }) {
@@ -511,7 +522,10 @@ private fun HostTextViewer(title: String, content: String, onBack: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(Cream),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Wood)
             }

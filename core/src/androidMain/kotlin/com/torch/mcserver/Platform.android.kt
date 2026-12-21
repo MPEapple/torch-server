@@ -89,7 +89,11 @@ actual object Platform {
             src.walkTopDown().filter { it != src }.forEach { file ->
                 val entry = file.relativeTo(src).path.replace(File.separatorChar, '/')
                 if (file.isDirectory) { zip.putNextEntry(java.util.zip.ZipEntry("$entry/")); zip.closeEntry() }
-                else { zip.putNextEntry(java.util.zip.ZipEntry(entry)); file.inputStream().use { it.copyTo(zip) }; zip.closeEntry() }
+                else {
+        zip.putNextEntry(java.util.zip.ZipEntry(entry))
+        file.inputStream().use { it.copyTo(zip) }
+        zip.closeEntry()
+    }
             }
         }
     }
@@ -183,7 +187,14 @@ actual class ProcessHandle internal constructor(private val process: Process) {
     }
     actual fun destroy() { process.destroy() }
     actual fun destroyForcibly() { process.destroyForcibly() }
-    actual fun waitFor() { try { process.waitFor() } catch (e: InterruptedException) { Thread.currentThread().interrupt(); throw ServerException(ErrorCode.ILLEGAL_STATE, "等待被中断", e) } }
+    actual fun waitFor() {
+        try {
+            process.waitFor()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw ServerException(ErrorCode.ILLEGAL_STATE, "等待被中断", e)
+        }
+    }
     actual fun exitValue(): Int = process.exitValue()
 
     private var lastTicks: Long = -1L

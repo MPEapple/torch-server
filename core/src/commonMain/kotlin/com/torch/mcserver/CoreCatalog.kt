@@ -312,7 +312,10 @@ class CoreCatalog(
             ?.filter { it.isNotBlank() }?.take(60) ?: emptyList()
     }
 
-    private suspend fun resolveVanillaFromBmcl(version: String, j: kotlinx.serialization.json.Json): CoreDownloader.CoreArtifact {
+    private suspend fun resolveVanillaFromBmcl(
+        version: String,
+        j: kotlinx.serialization.json.Json,
+    ): CoreDownloader.CoreArtifact {
         val manifestText = HttpClientFactory.getString("$BMCL_HOST/mc/game/version_manifest_v2.json")
         val manifest = j.decodeFromString<MojangManifestRef>(manifestText)
         val entry = manifest.versions.firstOrNull { it.id == version }

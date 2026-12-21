@@ -108,7 +108,8 @@ class Scheduler(
                         when {
                             seg.contains('/') -> {
                                 val (base, step) = seg.split('/')
-                                val stepN = step.toIntOrNull() ?: throw ServerException(ErrorCode.INVALID_ARGUMENT, "非法步长: $seg")
+                                val stepN = step.toIntOrNull()
+        ?: throw ServerException(ErrorCode.INVALID_ARGUMENT, "非法步长: $seg")
                                 val start = if (base == "*") min else base.toInt()
                                 (start..max step stepN).toList()
                             }
