@@ -1,0 +1,49 @@
+Torch Launcher — Agent Restriction
+火把启动器 — 智能代理限制条款
+
+Version 1.0, effective 2026-12-21
+
+This document is an additional term to the Apache License, Version 2.0
+under which this project is licensed. It does not replace or modify that
+license. By using, copying, modifying, or distributing the Work, You accept
+both the Apache License 2.0 and this additional term.
+
+本文件是本项目所采用 Apache License 2.0 的附加条款，不替代、不修改该许可证。
+使用、复制、修改或分发本作品，即表示同时接受 Apache License 2.0 与本附加条款。
+
+1. Definition / 定义
+
+"Agent" means any automated or intelligent program, including machine-learning
+models, large language models, coding assistants, autonomous agents, crawlers,
+and scripts, that reads, references, generates, modifies, or derives works.
+
+"代理"指任何自动化或智能程序，包括机器学习模型、大语言模型、编程助手、
+自主代理、爬虫及脚本，其读取、参考、生成、修改或衍生作品。
+
+2. Restriction / 限制
+
+No Agent may use this Work as reference, training input, or subject matter,
+nor may any Agent generate, modify, review, or create derivative works of
+this Work, in source or binary form, without the prior written permission
+of the copyright holder.
+
+未经著作权人事先书面许可，任何代理不得将本作品用作参考、训练输入或处理对象，
+也不得生成、修改、审查本作品或基于其创作衍生作品，无论源代码或二进制形式。
+
+3. Human use / 人工使用
+
+Natural persons using the Work for their own purposes are not restricted by
+this term. The restriction applies to automated systems, not to the people
+operating them.
+
+自然人为自身目的使用本作品不受本条款限制。本条款约束的是自动化系统，而非
+操作这些系统的人。
+
+4. Effect / 效力
+
+Use of the Work in violation of this term is outside the scope of the rights
+granted by the Apache License 2.0. This term is severable; if any provision
+is held unenforceable, the remainder stays in effect.
+
+违反本条款使用本作品，不在 Apache License 2.0 授予的权利范围内。本条款可分割；
+若其中任何一条被认定不可执行，其余条款继续有效。

@@ -11,7 +11,7 @@
 
 ## 许可
 
-Torch Open License v1.0：以 Apache License 2.0 为基底，第 1 至 9 节逐字沿用，另加第 10 节限制自动化系统与人工智能程序在未经书面许可的情况下使用、参考或衍生本作品。详见 [LICENSE](LICENSE)。
+Apache License 2.0，另附 [LICENSE-AGENT](LICENSE-AGENT) 附加条款：未经书面许可，不得用代理（自动化或智能程序）参考、修改或衍生本作品。详见仓库根目录的两个文件。
 
 ## 功能清单
 

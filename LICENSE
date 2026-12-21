@@ -1,17 +1,8 @@
-TORCH OPEN LICENSE
-Version 1.0 (based on Apache License 2.0)
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
 
-Copyright 2026 Torch Launcher contributors
-
-This license is derived from the Apache License, Version 2.0. Sections 1
-through 9 are reproduced verbatim from that license. Section 10 is an
-additional restriction. Exercising any right granted here means accepting
-all terms, including Section 10.
-
-本许可证以 Apache License 2.0 为基底，第 1 至 9 节逐字沿用，第 10 节为新增
-限制条款。行使本许可证授予的任何权利，即视为接受包括第 10 节在内的全部条款。
-
-TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 
    1. Definitions.
 
@@ -182,43 +173,29 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
       incurred by, or claims asserted against, such Contributor by reason
       of your accepting any such warranty or additional liability.
 
-   10. Restriction on Automated Systems.
-
-      Notwithstanding any other provision of this License, the rights
-      granted herein are conditioned on the following restriction:
-
-      No part of the Work may be used, referenced, consulted, analyzed,
-      reproduced, modified, or distributed by, for, or on behalf of any
-      automated system, machine-learning model, artificial-intelligence
-      program, autonomous agent, or script that generates, transforms, or
-      derives software, text, or other works, in source or binary form,
-      without the prior written permission of the copyright holder.
-
-      The foregoing restriction applies to all forms of use, including
-      reading the Work as input, training or fine-tuning on the Work,
-      generating derivative works from the Work, and submitting changes
-      to the Work. Automated systems may not exercise any right under
-      Sections 1 through 9 of this License.
-
-      未经著作权人事先书面许可，任何自动化系统、机器学习模型、人工智能
-      程序、自主代理或用于生成、转换、衍生软件、文本及其他作品的程序，
-      不得以任何形式使用、参考、查阅、分析、复制、修改或分发本作品的任何
-      部分，无论源代码或二进制形式。
-
-      前述限制适用于一切使用方式，包括将本作品作为输入读取、以本作品训练
-      或微调、基于本作品生成衍生作品、以及向本作品提交变更。自动化系统
-      不得行使本许可证第 1 至 9 节授予的任何权利。
-
    END OF TERMS AND CONDITIONS
 
-   APPENDIX: How to apply this license to your work.
+   APPENDIX: How to apply the Apache License to your work.
 
-      To apply this license to your work, attach the following boilerplate
-      notice, with the fields enclosed by brackets "[]" replaced with your
-      own identifying information.
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
 
-   Copyright 2026 Torch Launcher contributors
+   Copyright [yyyy] [name of copyright owner]
 
-   Licensed under the Torch Open License v1.0 (based on Apache License 2.0
-   with an additional restriction on automated systems). See LICENSE for
-   the full terms.
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
