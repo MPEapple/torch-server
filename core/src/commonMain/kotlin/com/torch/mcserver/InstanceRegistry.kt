@@ -16,6 +16,7 @@ class InstanceRegistry(
     private val json: Json = Json { prettyPrint = true; ignoreUnknownKeys = true },
 ) {
     private val configPath: String get() = "${Platform.dataRoot}/instances.json"
+    private val instancesDir: String get() = "${Platform.dataRoot}/instances"
 
     private val _configs = MutableStateFlow<List<InstanceConfig>>(emptyList())
     val configs: StateFlow<List<InstanceConfig>> = _configs.asStateFlow()
@@ -24,17 +25,51 @@ class InstanceRegistry(
 
     init {
         Platform.mkdirs(Platform.dataRoot)
+        Platform.mkdirs(instancesDir)
         load()
     }
 
+    /**
+     * 恢复实例：以 instances.json 为准，同时扫描 instances/ 下每个子目录的 instance.json。
+     *
+     * 配置随实例目录走，是为了让存档目录被移动、或 instances.json 损坏/丢失时，
+     * AAR 仍能"看目录认实例"，不丢已装的服务端。目录里的配置优先于索引。
+     */
     private fun load() {
-        if (!Platform.exists(configPath)) return
-        try {
-            val text = Platform.readText(configPath)
-            _configs.value = json.decodeFromString<List<InstanceConfig>>(text)
-        } catch (e: Exception) {
-            throw ServerException(ErrorCode.IO_ERROR, "读取实例配置失败: ${e.message}", e)
+        val indexed = linkedMapOf<String, InstanceConfig>()
+        if (Platform.exists(configPath)) {
+            try {
+                val text = Platform.readText(configPath)
+                json.decodeFromString<List<InstanceConfig>>(text).forEach { indexed[it.id] = it }
+            } catch (e: Exception) {
+                throw ServerException(ErrorCode.IO_ERROR, "读取实例配置失败: ${e.message}", e)
+            }
         }
+
+        // 目录扫描：配置随实例目录走，是权威；目录里的配置覆盖索引里的旧值。
+        val fromDisk = linkedMapOf<String, InstanceConfig>()
+        if (Platform.exists(instancesDir)) {
+            Platform.listChildren(instancesDir).forEach { child ->
+                val cfgPath = "$instancesDir/$child/instance.json"
+                if (!Platform.exists(cfgPath)) return@forEach
+                try {
+                    val cfg = json.decodeFromString<InstanceConfig>(Platform.readText(cfgPath))
+                    fromDisk[cfg.id] = cfg
+                } catch (e: Exception) {
+                    throw ServerException(ErrorCode.IO_ERROR, "读取实例配置失败: $cfgPath: ${e.message}", e)
+                }
+            }
+        }
+
+        val merged = linkedMapOf<String, InstanceConfig>()
+        merged.putAll(indexed)
+        merged.putAll(fromDisk)
+
+        _configs.value = merged.values.toList()
+        // 只恢复配置不够：重启后实例句柄也要重建，否则 get() 会误报 NOT_FOUND。
+        merged.values.forEach { instances[it.id] = ServerInstance(it, scope) }
+        // 目录里有、索引里没有的实例回写一次，让 instances.json 跟上。
+        if (fromDisk.keys.any { it !in indexed }) persist()
     }
 
     private fun persist() {
@@ -45,11 +80,21 @@ class InstanceRegistry(
         }
     }
 
+    /** 把单个实例配置写进它自己的目录，供下次进入时"看目录认实例"。 */
+    private fun persistInstance(config: InstanceConfig) {
+        try {
+            Platform.writeText("$instancesDir/${config.id}/instance.json", json.encodeToString(config))
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "保存实例配置失败: ${e.message}", e)
+        }
+    }
+
     fun create(config: InstanceConfig): ServerInstance {
         if (_configs.value.any { it.id == config.id }) {
             throw ServerException(ErrorCode.ALREADY_EXISTS, "实例已存在: ${config.id}")
         }
-        Platform.mkdirs("${Platform.dataRoot}/instances/${config.id}")
+        Platform.mkdirs("$instancesDir/${config.id}")
+        persistInstance(config)
         _configs.value = _configs.value + config
         persist()
         val instance = ServerInstance(config, scope)
@@ -82,6 +127,7 @@ class InstanceRegistry(
             throw ServerException(ErrorCode.NOT_FOUND, "实例不存在: ${config.id}")
         }
         _configs.value = _configs.value.map { if (it.id == config.id) config else it }
+        persistInstance(config)
         persist()
     }
 

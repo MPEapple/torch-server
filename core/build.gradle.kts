@@ -2,6 +2,7 @@ plugins {
     kotlin("multiplatform")
     id("com.android.library")
     kotlin("plugin.serialization") version "2.0.21"
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 kotlin {
@@ -33,10 +34,24 @@ kotlin {
         jvmMain.dependencies {
             implementation("io.ktor:ktor-client-cio:$ktorVersion")
             implementation("org.slf4j:slf4j-simple:2.0.16")
+            // compose compiler 插件全局作用于所有 KMP target，JVM 编译 IR 阶段会在
+            // classpath 上找 compose runtime；compileOnly 只为通过检查，不进服务端 jar。
+            compileOnly("androidx.compose.runtime:runtime:1.7.6")
         }
 
         androidMain.dependencies {
             implementation("io.ktor:ktor-client-okhttp:$ktorVersion")
+            // 开服 UI 做在 AAR 里（androidMain），火把只负责加载入口 Composable。
+            // 版本与火把启动器对齐，避免宿主与库的 Compose 版本冲突。
+            val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+            implementation(composeBom)
+            implementation("androidx.compose.ui:ui")
+            implementation("androidx.compose.foundation:foundation")
+            implementation("androidx.compose.material3:material3")
+            implementation("androidx.compose.material:material-icons-extended")
+            implementation("androidx.activity:activity-compose:1.9.3")
+            implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+            implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
         }
 
         commonTest.dependencies {

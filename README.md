@@ -74,31 +74,27 @@ java -jar torch-server-all.jar --port 8080 --host 0.0.0.0 --token 你的密钥
 ├── instances.json        # 实例配置
 ├── tasks.json            # 定时任务
 ├── backups/              # 备份 zip + 索引
-└── instances/<id>/       # 各实例：server.jar / server.properties / eula.txt / world / ...
+└── instances/<id>/       # 各实例：instance.json / server.jar / server.properties / eula.txt / world / ...
 ```
+
+Android 上 `<dataRoot>` 即 `filesDir/TouchServer`；每个实例目录内的 `instance.json` 是该实例的配置副本，进入开服工具时据此识别已有实例。
 
 ## Android 集成（火把）
 
+火把只加载一个入口，开服的一切（目录、下载、协议、阅读器、电池白名单、UI、实例识别）都在 AAR 内：
+
 ```kotlin
-// 1. 注入数据目录（在应用初始化时）
-TorchServerAndroid.configureDataRoot(filesDir.resolve("mcserver").absolutePath)
-
-// 2. 创建核心
-val torch = TorchServerAndroid.create(viewModelScope)
-
-// 3. 安装实例（下载核心 + 默认配置）
-val instance = torch.install("我的世界", "1.20.1", CoreType.PAPER, maxMemoryMb = 1024) { progress ->
-    // 下载进度
-}
-
-// 4. 用户明确同意 EULA 后
-torch.acceptEula(instance.config.id)
-
-// 5. 启动（javaPath 需传自带的 JRE bin/java）
-instance.start()
+TorchHostScreen(
+    javaPath = { AppGraph.jre.javaBinaryFor(17)?.absolutePath },
+    onBack = { /* 返回 */ },
+)
 ```
 
-> Android 上 `ProcessBuilder` 能否 exec 取决于 ROM 与 SELinux；生产环境建议由宿主（火把）接管进程启动，把 `javaPath` 指向自带 JRE。
+宿主不需要也不允许注入数据目录。AAR 把数据放在应用私有目录 `filesDir/TouchServer`，首次进入自动创建，每次进入自动检测；扫描 `TouchServer/instances/` 把已有服务端识别出来，配置随实例目录走（`instance.json`），存档不会因为索引丢失而"看不见"。
+
+首次进入弹《本地开服用户协议》并申请电池白名单，同意状态用 SharedPreferences 存在 AAR 自己的命名空间里，不依赖宿主设置。
+
+> Android 上 `ProcessBuilder` 能否 exec 取决于 ROM 与 SELinux；`javaPath` 由宿主提供，指向自带的 JRE bin/java。
 
 ## 设计原则
 

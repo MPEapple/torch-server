@@ -93,6 +93,7 @@ class TorchServer(
         name: String,
         build: CoreCatalog.Build,
         maxMemoryMb: Int = 2048,
+        javaPath: String? = null,
         onProgress: (DownloadProgress) -> Unit = {},
     ): ServerInstance {
         // CoreType 只覆盖主流核心；Purpur/Folia 等 FastMirror 核心分类归到原版系。
@@ -105,6 +106,7 @@ class TorchServer(
         val config = InstanceConfig(
             id = id, name = name, version = build.mcVersion,
             coreType = coreType, coreName = build.core, maxMemoryMb = maxMemoryMb,
+            javaPath = javaPath,
         )
         val instance = try {
             registry.create(config)

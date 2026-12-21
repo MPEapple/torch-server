@@ -4,12 +4,14 @@ import kotlinx.coroutines.CoroutineScope
 
 /**
  * Android 集成辅助。
- * 火把（Kotlin/Compose）依赖本 AAR 后：
- *   1. 调用 [configureDataRoot] 注入 context.filesDir 下的目录
- *   2. 创建 [TorchServer] 实例即可本地开服
+ *
+ * 常规用法是火把直接加载 [TorchHostScreen]，数据目录、UI、协议、下载全在 AAR 内，
+ * 宿主不用碰这些。本对象只留给需要直接用核心 API 的场景：
+ *   1. [configureDataRoot] 注入数据目录（一般是 filesDir/TouchServer）
+ *   2. [create] 创建 [TorchServer]
  *
  * 注意：Android 上真正启动 JRE 需要宿主提供 javaPath（自带 JRE 的 bin/java），
- * 且 Android 的 ProcessBuilder 是否能 exec 取决于 ROM；生产环境建议宿主接管进程启动。
+ * 且 Android 的 ProcessBuilder 是否能 exec 取决于 ROM。
  */
 object TorchServerAndroid {
     /** 注入数据根目录（务必在创建 TorchServer 之前调用）。 */
