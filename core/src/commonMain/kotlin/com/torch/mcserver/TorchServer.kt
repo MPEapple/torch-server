@@ -18,10 +18,11 @@ import kotlinx.serialization.decodeFromString
  */
 class TorchServer(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob()),
-) {
-    val downloader = CoreDownloader()
+    /** 可注入，便于测试失败路径；生产用默认实现。 */
+    val downloader: CoreDownloader = CoreDownloader(),
     /** 核心目录：三层选择（核心 → 版本 → 构建），三源兼容（FastMirror/BMCL/PaperMC）。 */
-    val catalog = CoreCatalog()
+    val catalog: CoreCatalog = CoreCatalog(),
+) {
     val registry = InstanceRegistry(scope)
     val backups = BackupManager(registry)
     val scheduler = Scheduler(registry, backups, scope)
@@ -38,23 +39,9 @@ class TorchServer(
         maxMemoryMb: Int = 2048,
         onProgress: (DownloadProgress) -> Unit = {},
     ): ServerInstance {
-        val id = generateId(name, version, coreType)
-        val config = InstanceConfig(
-            id = id,
-            name = name,
-            version = version,
-            coreType = coreType,
-            maxMemoryMb = maxMemoryMb,
-        )
-        val instance = try {
-            registry.create(config)
-        } catch (e: ServerException) {
-            if (e.code == ErrorCode.ALREADY_EXISTS) return registry.get(id)
-            throw e
-        }
         // Forge/NeoForge 拿到的是 installer.jar，需先跑 --installServer 安装；
         // 基岩是 zip，需解压出可执行文件。这三类都不能当 server.jar 直接 -jar 启动。
-        // 在装之前就明确拒绝，避免装出一个必然启动失败的实例。
+        // 必须在创建实例之前拒绝：否则会残留一个必然启动失败的僵尸实例。
         if (coreType == CoreType.FORGE || coreType == CoreType.NEOFORGE) {
             throw ServerException(
                 ErrorCode.UNSUPPORTED,
@@ -67,18 +54,39 @@ class TorchServer(
                 "基岩版服务端是 zip 包，需解压后单独运行，暂不支持，请用 Java 版核心",
             )
         }
-        val artifact = downloader.resolve(version, coreType)
-        // 固定落盘名为 "${id}.jar"，与 ServerInstance.start() 的查找路径一致。
-        downloader.download(artifact, instance.instanceDir, onProgress, jarName = coreJarName(id))
-        // 生成默认 properties
-        instance.properties.write(
-            ServerProperties.Values(
-                motd = "由 Torch Server 托管",
-                port = config.port,
-                maxPlayers = 20,
-                onlineMode = true,
-            ),
+        val id = generateId(name, version, coreType)
+        val config = InstanceConfig(
+            id = id,
+            name = name,
+            version = version,
+            coreType = coreType,
+            maxMemoryMb = maxMemoryMb,
         )
+        val existing = registry.find(id)
+        if (existing != null && Platform.exists("${existing.instanceDir}/${coreJarName(id)}")) {
+            return existing // 已完整安装，直接返回
+        }
+        val createdNow = existing == null
+        val instance = existing ?: registry.create(config)
+        try {
+            val artifact = downloader.resolve(version, coreType)
+            // 固定落盘名为 "${id}.jar"，与 ServerInstance.start() 的查找路径一致。
+            downloader.download(artifact, instance.instanceDir, onProgress, jarName = coreJarName(id))
+            instance.properties.write(
+                ServerProperties.Values(
+                    motd = "由 Torch Server 托管",
+                    port = config.port,
+                    maxPlayers = 20,
+                    onlineMode = true,
+                ),
+            )
+        } catch (t: Throwable) {
+            // 本次新建却失败：回滚实例，避免留下"显示已安装但没核心"的坏数据。
+            if (createdNow) {
+                try { registry.remove(id, deleteFiles = true) } catch (_: Throwable) {}
+            }
+            throw t
+        }
         _events.emit(ServerEvent.InstanceInstalled(instance.config))
         return instance
     }
@@ -108,20 +116,29 @@ class TorchServer(
             coreType = coreType, coreName = build.core, maxMemoryMb = maxMemoryMb,
             javaPath = javaPath,
         )
-        val instance = try {
-            registry.create(config)
-        } catch (e: ServerException) {
-            if (e.code == ErrorCode.ALREADY_EXISTS) return registry.get(id)
-            throw e
+        val existing = registry.find(id)
+        if (existing != null && Platform.exists("${existing.instanceDir}/${coreJarName(id)}")) {
+            return existing // 已完整安装，避免重复下载
         }
-        val artifact = catalog.resolve(build)
-        downloader.download(artifact.url, artifact.sha1, instance.instanceDir, onProgress, jarName = coreJarName(id))
-        instance.properties.write(
-            ServerProperties.Values(
-                motd = "由 Torch Server 托管", port = config.port,
-                maxPlayers = 20, onlineMode = true,
-            ),
-        )
+        val createdNow = existing == null
+        val instance = existing ?: registry.create(config)
+        try {
+            val artifact = catalog.resolve(build)
+            downloader.download(artifact.url, artifact.sha1, instance.instanceDir, onProgress, jarName = coreJarName(id))
+            instance.properties.write(
+                ServerProperties.Values(
+                    motd = "由 Torch Server 托管", port = config.port,
+                    maxPlayers = 20, onlineMode = true,
+                ),
+            )
+        } catch (t: Throwable) {
+            // 下载失败回滚本次新建的实例，否则下次进入"已有实例"会显示它却无核心，
+            // 点启动只会报 NOT_FOUND，用户永远装不上。
+            if (createdNow) {
+                try { registry.remove(id, deleteFiles = true) } catch (_: Throwable) {}
+            }
+            throw t
+        }
         _events.emit(ServerEvent.InstanceInstalled(instance.config))
         return instance
     }

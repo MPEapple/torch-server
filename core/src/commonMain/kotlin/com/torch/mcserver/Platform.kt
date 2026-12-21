@@ -84,6 +84,12 @@ expect object Platform {
 
     /** 系统内存页大小（字节）。 */
     val pageSize: Long
+
+    /**
+     * 未显式配置 javaPath 时的默认 Java 命令。
+     * 桌面 JVM 有系统 java，返回 "java"；Android 无系统 java，抛异常给出明确提示。
+     */
+    fun defaultJava(): String
 }
 
 /** 跨平台进程句柄。 */

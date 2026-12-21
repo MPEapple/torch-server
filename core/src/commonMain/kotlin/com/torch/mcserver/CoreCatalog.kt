@@ -16,7 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * 两边接口都不返回图标，图标按名字/分类在本地映射（见 [CoreIcons]）。
  */
-class CoreCatalog(
+open class CoreCatalog(
     private val json: kotlinx.serialization.json.Json = CoreDownloader.DEFAULT_JSON,
 ) {
     /** 当前实际生效的源（自动探测结果：FastMirror → BMCLAPI → PaperMC）。 */
@@ -247,7 +247,7 @@ class CoreCatalog(
     }
 
     /** 4) 解析用户所选构建的下载地址。 */
-    suspend fun resolve(build: Build): Artifact = when (build.source) {
+    open suspend fun resolve(build: Build): Artifact = when (build.source) {
         Source.BMCLAPI -> {
             // 原版 server.jar：从 BMCL 的 manifest 找 sha1，再拼镜像直链
             val artifact = resolveVanillaFromBmcl(build.mcVersion, json)

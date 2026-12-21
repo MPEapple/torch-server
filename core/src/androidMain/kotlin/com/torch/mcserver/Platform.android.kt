@@ -36,6 +36,11 @@ actual object Platform {
 
     actual fun sleep(ms: Long) { Thread.sleep(ms) }
 
+    actual fun defaultJava(): String = throw ServerException(
+        ErrorCode.INVALID_ARGUMENT,
+        "Android 无系统 Java，必须安装内置 JRE 并由宿主注入 javaPath",
+    )
+
     actual fun timeFields(epochMs: Long): TimeFields {
         // 用设备本地时区：用户按本地时间设 cron（如晚 8 点），应按时区解释而非 UTC。
         val cal = java.util.Calendar.getInstance()

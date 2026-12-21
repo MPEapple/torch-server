@@ -1,6 +1,7 @@
 package com.torch.mcserver
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 单个 MC 服务器实例：管理进程生命周期、控制台输出、自动重启。
@@ -36,7 +38,7 @@ class ServerInstance(
 
     private var process: ProcessHandle? = null
     private var monitorJob: Job? = null
-    private var intentionalStop = false
+    @Volatile private var intentionalStop = false
 
     val properties = ServerProperties(instanceDir)
 
@@ -45,6 +47,8 @@ class ServerInstance(
         when (_state.value) {
             InstanceState.RUNNING, InstanceState.STARTING ->
                 throw ServerException(ErrorCode.ILLEGAL_STATE, "实例 ${config.id} 已在运行")
+            InstanceState.STOPPING ->
+                throw ServerException(ErrorCode.ILLEGAL_STATE, "实例 ${config.id} 正在停止，请稍候")
             else -> Unit
         }
         if (!properties.eulaAccepted()) {
@@ -58,7 +62,9 @@ class ServerInstance(
         intentionalStop = false
         _state.value = InstanceState.STARTING
 
-        val java = config.javaPath ?: "java"
+        // 未注入 javaPath 时走平台默认：桌面 JVM 用系统 java，Android 给明确错误，
+        // 避免手机端 fallback 到不存在的 "java" 后只报含糊的"进程启动失败"。
+        val java = config.javaPath?.takeIf { it.isNotBlank() } ?: Platform.defaultJava()
         val command = buildList {
             add(java)
             add("-Xmx${config.maxMemoryMb}M")
@@ -85,16 +91,22 @@ class ServerInstance(
         _state.value = InstanceState.RUNNING
         emitLine("实例已启动 (pid=${process?.pid})", LogLevel.INFO)
 
-        // 守护：进程退出后按策略决定是否重启
+        // 守护：进程退出后按策略决定是否重启。
+        // waitFor() 是阻塞调用，宿主 ViewModel 的 scope 是 Dispatchers.Main——
+        // 直接在 scope 里等会让整个界面卡死，必须切到 IO 线程。
         monitorJob = scope.launch {
-            val p = process ?: return@launch
-            try {
-                p.waitFor()
-            } catch (e: ServerException) {
-                emitLine("进程等待异常: ${e.message}", LogLevel.ERROR)
-            }
-            val code = try { p.exitValue() } catch (_: Exception) { -1 }
-            if (!intentionalStop) {
+            withContext(Dispatchers.IO) {
+                val p = process ?: return@withContext
+                try {
+                    p.waitFor()
+                } catch (e: ServerException) {
+                    emitLine("进程等待异常: ${e.message}", LogLevel.ERROR)
+                }
+                if (intentionalStop) {
+                    // stop() 已负责清状态，这里不要覆盖它，避免自动重启误触发。
+                    return@withContext
+                }
+                val code = try { p.exitValue() } catch (_: Exception) { -1 }
                 _state.value = InstanceState.CRASHED
                 emitLine("进程意外退出 (code=$code)", LogLevel.ERROR)
                 if (config.autoRestart) {
@@ -106,8 +118,6 @@ class ServerInstance(
                         }
                     }
                 }
-            } else {
-                _state.value = InstanceState.STOPPED
             }
         }
     }

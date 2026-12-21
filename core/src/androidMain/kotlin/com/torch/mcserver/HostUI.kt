@@ -224,7 +224,7 @@ class HostViewModel(
         scope.launch {
             _state.value = _state.value.copy(busy = true, message = "下载服务端核心…")
             try {
-                withContext(Dispatchers.IO) {
+                val installed = withContext(Dispatchers.IO) {
                     server.installFromBuild(
                         name = _state.value.name.trim(),
                         build = build,
@@ -238,10 +238,17 @@ class HostViewModel(
                         )
                     }
                 }
+                // 用户可能在安装前就勾了 EULA；那时 installed=false 未落盘，
+                // 现在实例真正建好了，按勾选状态补写，避免"勾了却启动不了"。
+                val eulaOn = _state.value.eulaAccepted
+                if (eulaOn) withContext(Dispatchers.IO) { server.acceptEula(installed.config.id) }
                 refreshExistingInstances()
                 _state.value = _state.value.copy(
-                    busy = false, installed = true, activeInstanceId = null,
-                    message = "核心就绪，同意 EULA 后可启动",
+                    busy = false, installed = true,
+                    // 记住刚装好的实例 id，不再靠 name+build 反推——改名后反推会失配。
+                    activeInstanceId = installed.config.id,
+                    eulaAccepted = eulaOn,
+                    message = if (eulaOn) "核心就绪，可以启动" else "核心就绪，同意 EULA 后可启动",
                 )
             } catch (t: Throwable) {
                 _state.value = _state.value.copy(busy = false, message = "安装失败：${t.message ?: t.javaClass.simpleName}")

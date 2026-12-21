@@ -24,6 +24,8 @@ actual object Platform {
 
     actual fun sleep(ms: Long) { Thread.sleep(ms) }
 
+    actual fun defaultJava(): String = "java"
+
     actual fun timeFields(epochMs: Long): TimeFields {
         // 用设备本地时区：用户按本地时间设 cron（如晚 8 点），应按时区解释而非 UTC。
         val cal = java.util.Calendar.getInstance()

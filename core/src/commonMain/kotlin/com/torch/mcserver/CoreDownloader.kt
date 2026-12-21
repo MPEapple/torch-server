@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * 支持原版、Paper、Fabric、Forge、NeoForge、基岩版。
  * 每个源都有自己的元数据 API，统一解析成 [CoreArtifact]（URL + sha1 + 文件名）。
  */
-class CoreDownloader(
+open class CoreDownloader(
     private val json: Json = DEFAULT_JSON,
 ) {
     companion object {
@@ -70,7 +70,7 @@ class CoreDownloader(
     ): String = download(artifact.url, artifact.sha1, destDir, onProgress, jarName)
 
     /** 按直链下载（供 CoreCatalog 等其它目录源复用，不依赖 CoreArtifact 类型）。 */
-    suspend fun download(
+    open suspend fun download(
         url: String,
         sha1: String?,
         destDir: String,

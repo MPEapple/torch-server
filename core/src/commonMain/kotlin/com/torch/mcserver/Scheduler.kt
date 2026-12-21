@@ -1,9 +1,11 @@
 package com.torch.mcserver
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -64,7 +66,6 @@ class Scheduler(
         ticker = scope.launch {
             while (true) {
                 val now = Platform.now()
-                val minute =epochMinute(now)
                 _tasks.filter { it.enabled }.forEach { task ->
                     if (CronExpression.parse(task.cron).matches(now)) {
                         try { execute(task) }
@@ -78,17 +79,18 @@ class Scheduler(
 
     fun stop() { ticker?.cancel(); ticker = null }
 
-    private fun execute(task: ScheduledTask) {
+    private suspend fun execute(task: ScheduledTask) {
         val instance = try { registry.get(task.instanceId) } catch (_: ServerException) { return }
-        when (val action = task.action) {
-            TaskAction.Restart -> { instance.stop(); instance.start() }
-            TaskAction.Stop -> instance.stop()
-            TaskAction.Backup -> backups.create(instance)
-            is TaskAction.Command -> instance.command(action.command)
+        // stop() 内有最多 10s 的阻塞轮询、备份是文件压缩，都不能跑在调度线程上。
+        withContext(Dispatchers.IO) {
+            when (val action = task.action) {
+                TaskAction.Restart -> { instance.stop(); instance.start() }
+                TaskAction.Stop -> instance.stop()
+                TaskAction.Backup -> backups.create(instance)
+                is TaskAction.Command -> instance.command(action.command)
+            }
         }
     }
-
-    private fun epochMinute(ms: Long) = ms / 60_000L
 
     /** 标准 5 段 cron 解析器。 */
     private class CronExpression(
