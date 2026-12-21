@@ -1,6 +1,7 @@
 package com.torch.mcserver
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,6 +64,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 // 木牌风配色，与火把启动器一致。
 private val Cream = Color(0xFFF6EFD9)
@@ -98,6 +102,8 @@ class HostViewModel(
     private val javaPathProvider: () -> String?,
 ) : ViewModel() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val prefs: SharedPreferences = context.getSharedPreferences("torch_host_cache", Context.MODE_PRIVATE)
+    private val cacheJson = Json { ignoreUnknownKeys = true }
     private val server: TorchServer by lazy {
         // 数据目录由 AAR 自己建：filesDir/TouchServer，每次进入自动检测。
         TorchServerAndroid.configureDataRoot(HostDataDir.resolve(context))
@@ -110,6 +116,34 @@ class HostViewModel(
     init {
         // 进入开服工具即识别已有实例；目录由 HostDataDir.resolve 保证存在。
         refreshExistingInstances()
+        restoreCachedCores()
+    }
+
+    /** 读上次探测成功的核心列表缓存：避免每次进入都要重新点探测。 */
+    private fun restoreCachedCores() {
+        val text = prefs.getString("cores_json", null) ?: return
+        try {
+            val cores = cacheJson.decodeFromString<List<CoreCatalog.Core>>(text)
+            val source = prefs.getString("active_source", null)
+                ?.let { s -> CoreCatalog.Source.entries.firstOrNull { it.name == s } }
+                ?: CoreCatalog.Source.FASTMIRROR
+            if (cores.isNotEmpty()) {
+                _state.value = _state.value.copy(
+                    cores = cores, activeSource = source,
+                    message = "已载入缓存 ${cores.size} 个核心（${source.label}），可重新探测刷新",
+                )
+            }
+        } catch (_: Throwable) { /* 缓存损坏时静默丢弃，走重新探测 */ }
+    }
+
+    /** 探测成功后写缓存，下次进入直接可用。 */
+    private fun cacheCores(cores: List<CoreCatalog.Core>, source: CoreCatalog.Source) {
+        try {
+            prefs.edit()
+                .putString("cores_json", cacheJson.encodeToString(cores))
+                .putString("active_source", source.name)
+                .apply()
+        } catch (_: Throwable) { /* 缓存失败不影响功能 */ }
     }
 
     /** 扫描 TouchServer/instances，刷新"已有实例"列表。 */
@@ -146,6 +180,7 @@ class HostViewModel(
             _state.value = _state.value.copy(busy = true, message = "正在探测下载源…")
             try {
                 val cores = withContext(Dispatchers.IO) { server.catalog.listCores() }
+                cacheCores(cores, server.catalog.activeSource)
                 _state.value = _state.value.copy(
                     cores = cores,
                     activeSource = server.catalog.activeSource,
