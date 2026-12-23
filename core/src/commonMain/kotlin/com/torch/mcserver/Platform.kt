@@ -28,6 +28,9 @@ expect object Platform {
     /** 写文本（覆盖）。 */
     fun writeText(path: String, text: String)
 
+    /** 文本 md5 十六进制小写。离线 UUID 推导用，不引入额外依赖。 */
+    fun md5Hex(text: String): String
+
     /** 追加文本（不存在则创建，父目录自动建）。控制台落盘用，不能整文件重写。 */
     fun appendText(path: String, text: String)
 

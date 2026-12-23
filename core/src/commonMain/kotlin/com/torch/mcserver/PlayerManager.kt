@@ -61,6 +61,21 @@ class PlayerManager(private val instanceDir: String) {
         writeList(opsPath, readList(opsPath).filterNot { it.uuid == uuid })
     }
 
+    /**
+     * 按名字推导离线模式 UUID：md5("OfflinePlayer:名字")，再按 UUID v3 规则置版本位。
+     * 盗版服的白名单/OP/封禁都用这个值，手机上不用再让用户自己去查 UUID。
+     */
+    fun offlineUuid(name: String): String {
+        if (name.isBlank()) throw ServerException(ErrorCode.INVALID_ARGUMENT, "玩家名不能为空")
+        val hex = Platform.md5Hex("OfflinePlayer:$name").toCharArray()
+        if (hex.size != 32) throw ServerException(ErrorCode.IO_ERROR, "md5 结果长度异常: ${hex.size}")
+        hex[12] = '3'
+        hex[16] = ((hex[16].digitToInt(16) and 0x3) or 0x8).toString(16)[0]
+        val text = String(hex)
+        return "${text.substring(0, 8)}-${text.substring(8, 12)}-${text.substring(12, 16)}-" +
+            "${text.substring(16, 20)}-${text.substring(20, 32)}"
+    }
+
     fun ban(uuid: String, name: String) {
         val list = readList(bannedPath)
         if (list.none { it.uuid == uuid }) { list.add(Player(uuid, name)); writeList(bannedPath, list) }

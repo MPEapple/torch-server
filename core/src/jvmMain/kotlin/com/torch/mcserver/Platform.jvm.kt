@@ -52,6 +52,11 @@ actual object Platform {
         f.writeText(text, Charsets.UTF_8)
     }
 
+    actual fun md5Hex(text: String): String {
+        val digest = java.security.MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     actual fun appendText(path: String, text: String) {
         val f = File(path)
         f.parentFile?.mkdirs()

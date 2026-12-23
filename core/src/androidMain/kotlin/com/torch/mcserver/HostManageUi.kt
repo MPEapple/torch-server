@@ -1075,50 +1075,79 @@ private fun PlayerTab(server: TorchServer, config: InstanceConfig, scope: Corout
     var name by remember { mutableStateOf("") }
     var whiteList by remember { mutableStateOf(listOf<PlayerManager.Player>()) }
     var ops by remember { mutableStateOf(listOf<PlayerManager.Player>()) }
+    var banned by remember { mutableStateOf(listOf<PlayerManager.Player>()) }
     var msg by remember { mutableStateOf("") }
 
     fun refresh() {
         val pm = server.players(config.id)
         whiteList = pm.whiteList()
         ops = pm.ops()
+        banned = pm.banned()
     }
     LaunchedEffect(config.id) { refresh() }
 
+    fun uuidFor(target: String): String =
+        runCatching { server.players(config.id).offlineUuid(target) }.getOrDefault("")
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Text("添加玩家（需要玩家 UUID，可用在线工具查）", fontSize = 10.sp, color = WoodSoft)
+        Text(
+            "填名字就能用：UUID 按离线模式（md5 OfflinePlayer）推导，正版玩家请填真实 UUID。",
+            fontSize = 10.sp,
+            color = WoodSoft,
+        )
         Field("玩家名", name) { name = it }
-        Field("UUID", uuid) { uuid = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Field("UUID（留空则按名字推离线 UUID）", uuid) { uuid = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            SmallAction("算离线 UUID", enabled = name.isNotBlank()) {
+                uuid = uuidFor(name.trim())
+                msg = "已算：$uuid"
+            }
+            val effective = uuid.ifBlank { uuidFor(name.trim()) }
             Button(
                 onClick = {
-                    runCatching { server.players(config.id).addWhitelist(uuid.trim(), name.trim()) }
+                    runCatching { server.players(config.id).addWhitelist(effective, name.trim()) }
                         .onSuccess { msg = "已加入白名单"; refresh() }
                         .onFailure { msg = "失败：${it.message}" }
                 },
-                enabled = uuid.isNotBlank() && name.isNotBlank(),
+                enabled = effective.isNotBlank() && name.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = Grass),
-                modifier = Modifier.height(34.dp),
-            ) { Text("加白名单", fontSize = 12.sp) }
+                modifier = Modifier.height(32.dp),
+            ) { Text("加白名单", fontSize = 11.sp) }
             Button(
                 onClick = {
-                    runCatching { server.players(config.id).addOp(uuid.trim(), name.trim()) }
+                    runCatching { server.players(config.id).addOp(effective, name.trim()) }
                         .onSuccess { msg = "已设为 OP"; refresh() }
                         .onFailure { msg = "失败：${it.message}" }
                 },
-                enabled = uuid.isNotBlank() && name.isNotBlank(),
+                enabled = effective.isNotBlank() && name.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = Wood),
-                modifier = Modifier.height(34.dp),
-            ) { Text("设为 OP", fontSize = 12.sp) }
+                modifier = Modifier.height(32.dp),
+            ) { Text("设为 OP", fontSize = 11.sp) }
+            Button(
+                onClick = {
+                    runCatching { server.players(config.id).ban(effective, name.trim()) }
+                        .onSuccess { msg = "已封禁"; refresh() }
+                        .onFailure { msg = "失败：${it.message}" }
+                },
+                enabled = effective.isNotBlank() && name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Rust),
+                modifier = Modifier.height(32.dp),
+            ) { Text("封禁", fontSize = 11.sp) }
         }
         if (msg.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(msg, fontSize = 11.sp, color = WoodSoft)
         }
+
         Spacer(Modifier.height(12.dp))
         Text("白名单（${whiteList.size}）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+        if (whiteList.isEmpty()) Text("空", fontSize = 11.sp, color = WoodSoft)
         whiteList.forEach { p ->
             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(p.name, fontSize = 12.sp, color = Ink, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, fontSize = 12.sp, color = Ink)
+                    Text(p.uuid, fontSize = 9.sp, color = WoodSoft, fontFamily = FontFamily.Monospace)
+                }
                 Text(
                     "移除",
                     fontSize = 11.sp,
@@ -1130,17 +1159,43 @@ private fun PlayerTab(server: TorchServer, config: InstanceConfig, scope: Corout
                 )
             }
         }
+
         Spacer(Modifier.height(10.dp))
         Text("OP（${ops.size}）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+        if (ops.isEmpty()) Text("空", fontSize = 11.sp, color = WoodSoft)
         ops.forEach { p ->
             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${p.name} · 等级 ${p.level ?: 4}", fontSize = 12.sp, color = Ink, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text("${p.name} · 等级 ${p.level ?: 4}", fontSize = 12.sp, color = Ink)
+                    Text(p.uuid, fontSize = 9.sp, color = WoodSoft, fontFamily = FontFamily.Monospace)
+                }
                 Text(
                     "移除",
                     fontSize = 11.sp,
                     color = Rust,
                     modifier = Modifier.clickable {
                         runCatching { server.players(config.id).removeOp(p.uuid) }
+                        refresh()
+                    }.padding(4.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text("封禁（${banned.size}）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+        if (banned.isEmpty()) Text("空", fontSize = 11.sp, color = WoodSoft)
+        banned.forEach { p ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(p.name, fontSize = 12.sp, color = Ink)
+                    Text(p.uuid, fontSize = 9.sp, color = WoodSoft, fontFamily = FontFamily.Monospace)
+                }
+                Text(
+                    "解封",
+                    fontSize = 11.sp,
+                    color = Grass,
+                    modifier = Modifier.clickable {
+                        runCatching { server.players(config.id).unban(p.uuid) }
                         refresh()
                     }.padding(4.dp),
                 )
