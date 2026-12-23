@@ -78,6 +78,26 @@ class PanelFeatureTest {
     }
 
     @Test
+    fun 批量指令跳过未运行的实例() {
+        val reg = InstanceRegistry(scope, root)
+        reg.create(
+            InstanceConfig(id = "idle-1", name = "停着的", version = "1.20.1", coreType = CoreType.PAPER, port = 25572),
+        )
+        val server = TorchServer(scope, registry = reg)
+        val results = server.commandAll("say hi")
+        assertEquals(1, results.size)
+        assertTrue(!results.first().ok)
+        assertTrue(results.first().error!!.contains("未运行"))
+    }
+
+    @Test
+    fun 空指令直接拒绝() {
+        val reg = InstanceRegistry(scope, root)
+        val server = TorchServer(scope, registry = reg)
+        assertFailsWith<ServerException> { server.commandAll("   ") }
+    }
+
+    @Test
     fun 手动执行实例不存在时记失败而不是抛() {
         val reg = InstanceRegistry(scope, root)
         val s = Scheduler(reg, BackupManager(reg, "$root/backups"), scope, "$root/tasks.json", "$root/runs.json")

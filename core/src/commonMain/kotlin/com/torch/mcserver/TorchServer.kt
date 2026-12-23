@@ -214,6 +214,27 @@ class TorchServer(
         }
     }
 
+    /**
+     * 向所有运行中的实例广播同一条指令（MCSM 面板的"批量命令"）。
+     * 没运行的实例直接跳过并记一条原因，不算失败——它本来就没法收指令。
+     */
+    fun commandAll(line: String): List<BatchResult> {
+        val cmd = line.trim().removePrefix("/")
+        if (cmd.isEmpty()) throw ServerException(ErrorCode.INVALID_ARGUMENT, "指令不能为空")
+        return registry.all().map { instance ->
+            if (instance.state.value != InstanceState.RUNNING) {
+                BatchResult(instance.config.id, instance.config.name, false, "未运行，已跳过")
+            } else {
+                try {
+                    instance.command(cmd)
+                    BatchResult(instance.config.id, instance.config.name, true)
+                } catch (e: Exception) {
+                    BatchResult(instance.config.id, instance.config.name, false, e.message ?: e.javaClass.simpleName)
+                }
+            }
+        }
+    }
+
     /** 一键停止全部实例（优雅 stop，超时由实例自己强杀）。 */
     fun stopAll(): List<BatchResult> = registry.all().map { instance ->
         try {

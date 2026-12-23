@@ -142,6 +142,13 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
                     batchMessage = summarize("启动", results)
                 }
             },
+            onCommandAll = { line ->
+                scope.launch {
+                    runCatching { server.commandAll(line) }
+                        .onSuccess { batchMessage = summarize("指令", it) }
+                        .onFailure { batchMessage = "指令没发出去：${it.message}" }
+                }
+            },
             onStopAll = {
                 scope.launch {
                     val results = withContext(Dispatchers.IO) { server.stopAll() }
@@ -188,8 +195,11 @@ private fun InstanceList(
     onDelete: (InstanceConfig) -> Unit,
     onStartAll: () -> Unit = {},
     onStopAll: () -> Unit = {},
+    onCommandAll: (String) -> Unit = {},
     batchMessage: String = "",
 ) {
+    var cmdOpen by remember { mutableStateOf(false) }
+    var cmdText by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Paper)) {
         Bar(title = "手机开服", onBack = onBack) {
             Text(
@@ -211,6 +221,8 @@ private fun InstanceList(
             SmallAction("全部启动", enabled = idle > 0) { onStartAll() }
             Spacer(Modifier.width(6.dp))
             SmallAction("全部停止", enabled = running > 0, danger = true) { onStopAll() }
+            Spacer(Modifier.width(6.dp))
+            SmallAction("批量指令", enabled = running > 0) { cmdText = ""; cmdOpen = true }
         }
         if (batchMessage.isNotBlank()) {
             Text(
@@ -218,6 +230,31 @@ private fun InstanceList(
                 fontSize = 10.sp,
                 color = WoodSoft,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+            )
+        }
+        if (cmdOpen) {
+            AlertDialog(
+                onDismissRequest = { cmdOpen = false },
+                title = { Text("向运行中的实例广播指令", fontSize = 14.sp) },
+                text = {
+                    Column {
+                        OutlinedTextField(
+                            value = cmdText,
+                            onValueChange = { cmdText = it },
+                            singleLine = true,
+                            label = { Text("不带斜杠，例：say 十分钟后维护", fontSize = 11.sp) },
+                            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                        )
+                        Text("停着的实例会跳过，不会报错", fontSize = 9.sp, color = WoodSoft)
+                    }
+                },
+                confirmButton = {
+                    Text("发送", fontSize = 12.sp, color = Wood, modifier = Modifier.clickable {
+                        cmdOpen = false
+                        onCommandAll(cmdText)
+                    })
+                },
+                dismissButton = { Text("取消", fontSize = 12.sp, color = WoodSoft, modifier = Modifier.clickable { cmdOpen = false }) },
             )
         }
         if (configs.isEmpty()) {
@@ -1092,6 +1129,30 @@ private fun BackupTab(
     var policy by remember { mutableStateOf(server.backups.policy()) }
     var keepText by remember { mutableStateOf(server.backups.policy().keepPerInstance.toString()) }
     var showPolicy by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+
+    // 导出备份 zip：走系统文件保存框，不需要存储权限
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        val path = pendingExport
+        pendingExport = null
+        if (uri == null || path == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    java.io.File(path).inputStream().use { it.copyTo(out) }
+                } ?: throw ServerException(ErrorCode.IO_ERROR, "无法写入所选位置")
+            }
+            withContext(Dispatchers.Main) {
+                msg = result.fold(
+                    onSuccess = { "已导出备份" },
+                    onFailure = { "导出失败：${it.message}" },
+                )
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1228,6 +1289,15 @@ private fun BackupTab(
                                     .onFailure { msg = "恢复失败：${it.message}" }
                                 withContext(Dispatchers.Main) { busy = false }
                             }
+                        }.padding(6.dp),
+                    )
+                    Text(
+                        "导出",
+                        fontSize = 11.sp,
+                        color = Wood,
+                        modifier = Modifier.clickable {
+                            pendingExport = server.backups.pathOf(b)
+                            exportLauncher.launch(b.fileName)
                         }.padding(6.dp),
                     )
                     Text(

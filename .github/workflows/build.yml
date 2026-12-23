@@ -1,5 +1,9 @@
 name: build
 
+# 只读权限：第三方 action 和投毒 PR 都拿不到写权限
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]

@@ -60,6 +60,9 @@ class BackupManager(
         val fileName: String,
     )
 
+    /** 备份 zip 的绝对路径，导出到手机时要用。 */
+    fun pathOf(record: BackupRecord): String = "$backupRoot/${record.fileName}"
+
     fun list(instanceId: String? = null): List<BackupRecord> {
         if (!Platform.exists(metaPath)) return emptyList()
         return try {
