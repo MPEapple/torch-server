@@ -24,12 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import android.content.Context
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
@@ -85,15 +88,24 @@ private const val CONSOLE_CAP = 600
  * server.properties 可视化、插件启停、备份恢复、白名单与 OP、定时任务、文件浏览、性能曲线。
  * 布局按手机重排：列表 → 详情分页签，不做桌面三栏。
  */
+/** 界面层级：主菜单 → 选实例/列表 → 实例详情（分组） → 功能页。 */
+private sealed interface Route {
+    object Menu : Route
+    object Instances : Route
+    object Create : Route
+    object Settings : Route
+    data class Detail(val id: String?, val tab: Tab) : Route
+}
+
 @Composable
 fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     var configs by remember { mutableStateOf<List<InstanceConfig>>(emptyList()) }
     var snapshots by remember { mutableStateOf<Map<String, InstanceSnapshot>>(emptyMap()) }
-    var detailId by remember { mutableStateOf<String?>(null) }
-    var creating by remember { mutableStateOf(false) }
+    var route by remember { mutableStateOf<Route>(Route.Menu) }
     var batchMessage by remember { mutableStateOf("") }
+    var about by remember { mutableStateOf(false) }
 
     // 后台调度与监控：与开服页共用同一个 TorchServer，重复调用是幂等的
     LaunchedEffect(Unit) { runCatching { server.startBackground() } }
@@ -110,24 +122,68 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
         }
     }
 
-    if (creating) {
-        CreateScreen(
-            server = server,
-            javaPath = javaPath,
-            onDone = { newId -> creating = false; detailId = newId },
-            onBack = { creating = false },
+    BackHandler(enabled = route != Route.Menu) { route = Route.Menu }
+
+    if (about) {
+        AlertDialog(
+            onDismissRequest = { about = false },
+            title = { Text("关于", fontSize = 15.sp) },
+            text = {
+                Column {
+                    Text("火把启动器 · 开服模块", fontSize = 12.sp, color = Ink)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Apache-2.0，源码在 MPEapple/torch-server", fontSize = 11.sp, color = WoodSoft)
+                    Spacer(Modifier.height(4.dp))
+                    Text("服务端跑在本机进程里，不连任何外部面板", fontSize = 11.sp, color = WoodSoft)
+                }
+            },
+            confirmButton = {
+                Text("知道了", fontSize = 12.sp, color = Wood, modifier = Modifier.clickable { about = false })
+            },
         )
-        return
     }
 
-    val id = detailId
-    if (id == null) {
-        InstanceList(
+    when (val r = route) {
+        Route.Menu -> MenuPage(
             configs = configs,
             snapshots = snapshots,
+            batchMessage = batchMessage,
             onBack = onBack,
-            onCreate = { creating = true },
-            onOpen = { detailId = it },
+            onInstances = { route = Route.Instances },
+            onCreate = { route = Route.Create },
+            onSettings = { route = Route.Settings },
+            onAbout = { about = true },
+            onFeature = { tab ->
+                // 多实例也不插一层选实例：进详情页点标题就能换
+                route = Route.Detail(configs.firstOrNull()?.id, tab)
+            },
+            onStartAll = {
+                scope.launch {
+                    val results = withContext(Dispatchers.IO) { server.startAll() }
+                    batchMessage = summarize("启动", results)
+                }
+            },
+            onStopAll = {
+                scope.launch {
+                    val results = withContext(Dispatchers.IO) { server.stopAll() }
+                    batchMessage = summarize("停止", results)
+                }
+            },
+            onCommandAll = { line ->
+                scope.launch {
+                    runCatching { server.commandAll(line) }
+                        .onSuccess { batchMessage = summarize("指令", it) }
+                        .onFailure { batchMessage = "指令没发出去：${it.message}" }
+                }
+            },
+        )
+
+        Route.Instances -> InstanceList(
+            configs = configs,
+            snapshots = snapshots,
+            onBack = { route = Route.Menu },
+            onCreate = { route = Route.Create },
+            onOpen = { route = Route.Detail(it, Tab.CONSOLE) },
             onStart = { cfg ->
                 scope.launch { runCatching { startInstance(server, cfg, javaPath()) } }
             },
@@ -166,21 +222,287 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
                 }
             },
         )
-    } else {
-        val cfg = configs.firstOrNull { it.id == id }
-        if (cfg == null) {
-            detailId = null
-        } else {
-            InstanceDetail(
-                server = server,
-                config = cfg,
-                snapshot = snapshots[id],
-                javaPath = javaPath,
-                onBack = { detailId = null },
-                onConfigChange = { server.registry.update(it) },
-                scope = scope,
+
+        Route.Create -> CreateScreen(
+            server = server,
+            javaPath = javaPath,
+            onDone = { newId -> route = Route.Detail(newId, Tab.CONSOLE) },
+            onBack = { route = Route.Menu },
+        )
+
+        Route.Settings -> SettingsPage(
+            configs = configs,
+            onBack = { route = Route.Menu },
+            onAbout = { about = true },
+        )
+
+        is Route.Detail -> {
+            val cfg = configs.firstOrNull { it.id == r.id } ?: configs.firstOrNull()
+            if (cfg == null) {
+                route = Route.Create
+            } else {
+                InstanceDetail(
+                    server = server,
+                    config = cfg,
+                    snapshot = snapshots[cfg.id],
+                    javaPath = javaPath,
+                    initialTab = r.tab,
+                    siblings = configs,
+                    onSwitch = { other -> route = Route.Detail(other, tab = r.tab) },
+                    onBack = { route = Route.Menu },
+                    onConfigChange = { server.registry.update(it) },
+                    scope = scope,
+                )
+            }
+        }
+    }
+}
+
+// ══════════════════════ 主菜单 ══════════════════════
+
+/** 主菜单里的一格。tab 为空表示走专门的页面（列表、设置、新建）。 */
+private class MenuEntry(
+    val title: String,
+    val desc: String,
+    val tab: Tab? = null,
+    val key: String = "",
+)
+
+private val MENU_SECTIONS: List<Pair<String, List<MenuEntry>>> = listOf(
+    "开服" to listOf(
+        MenuEntry("新建服务器", "选版本和核心，下完就能起", key = "create"),
+        MenuEntry("实例管理", "全部服务器、批量启停、扫描目录", key = "instances"),
+    ),
+    "运行" to listOf(
+        MenuEntry("控制台", "看输出、敲指令、强杀进程", Tab.CONSOLE),
+        MenuEntry("状态", "CPU、内存、TPS、磁盘占用", Tab.STATUS),
+    ),
+    "配置" to listOf(
+        MenuEntry("服务端设置", "server.properties 逐个改，也能改原始键值", Tab.SERVER),
+        MenuEntry("启动参数", "内存、JVM 参数、自动重启", Tab.RUNTIME),
+        MenuEntry("插件", "装上的插件启停与删除", Tab.PLUGIN),
+    ),
+    "数据" to listOf(
+        MenuEntry("文件", "翻目录、上传、删除、压缩、解压", Tab.FILE),
+        MenuEntry("备份", "整个实例打包，能还原", Tab.BACKUP),
+        MenuEntry("玩家", "白名单、OP、封禁、在线踢人", Tab.PLAYER),
+        MenuEntry("计划任务", "定时和事件触发的指令与备份", Tab.TASK),
+    ),
+    "网络" to listOf(
+        MenuEntry("端口与地址", "改成多少、别人怎么连进来", Tab.PORT),
+        MenuEntry("内网穿透", "没有公网 IP 时用 frp 出去", Tab.FRP),
+    ),
+    "系统" to listOf(
+        MenuEntry("设置", "数据放哪、占了多少空间", key = "settings"),
+        MenuEntry("关于", "版本与开源协议", key = "about"),
+    ),
+)
+
+@Composable
+private fun MenuPage(
+    configs: List<InstanceConfig>,
+    snapshots: Map<String, InstanceSnapshot>,
+    batchMessage: String,
+    onBack: () -> Unit,
+    onInstances: () -> Unit,
+    onCreate: () -> Unit,
+    onSettings: () -> Unit,
+    onAbout: () -> Unit,
+    onFeature: (Tab) -> Unit,
+    onStartAll: () -> Unit,
+    onStopAll: () -> Unit,
+    onCommandAll: (String) -> Unit,
+) {
+    val running = configs.count { snapshots[it.id]?.state == InstanceState.RUNNING }
+    val online = snapshots.values.sumOf { it.onlinePlayers }
+    var cmdOpen by remember { mutableStateOf(false) }
+    var cmdText by remember { mutableStateOf("") }
+
+    Column(Modifier.fillMaxSize().background(Paper)) {
+        Bar(title = "开服", onBack = onBack)
+
+        // 有实例时才显示这一条，没有就是空的，不占地方
+        if (configs.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "${configs.size} 个服务器 · $running 在跑 · $online 人在线",
+                    fontSize = 11.sp,
+                    color = WoodSoft,
+                    modifier = Modifier.weight(1f),
+                )
+                SmallAction("全部启动", enabled = running < configs.size) { onStartAll() }
+                Spacer(Modifier.width(6.dp))
+                SmallAction("全部停止", enabled = running > 0, danger = true) { onStopAll() }
+                Spacer(Modifier.width(6.dp))
+                SmallAction("批量指令", enabled = running > 0) { cmdText = ""; cmdOpen = true }
+            }
+            if (batchMessage.isNotBlank()) {
+                Text(
+                    batchMessage,
+                    fontSize = 10.sp,
+                    color = WoodSoft,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        if (cmdOpen) {
+            AlertDialog(
+                onDismissRequest = { cmdOpen = false },
+                title = { Text("给运行中的服务器发指令", fontSize = 14.sp) },
+                text = {
+                    Column {
+                        OutlinedTextField(
+                            value = cmdText,
+                            onValueChange = { cmdText = it },
+                            singleLine = true,
+                            label = { Text("不带斜杠，例：say 十分钟后维护", fontSize = 11.sp) },
+                            textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                        )
+                        Text("停着的会跳过，不报错", fontSize = 9.sp, color = WoodSoft)
+                    }
+                },
+                confirmButton = {
+                    Text("发送", fontSize = 12.sp, color = Wood, modifier = Modifier.clickable {
+                        cmdOpen = false
+                        onCommandAll(cmdText)
+                    })
+                },
+                dismissButton = {
+                    Text("取消", fontSize = 12.sp, color = WoodSoft, modifier = Modifier.clickable { cmdOpen = false })
+                },
             )
         }
+
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+            MENU_SECTIONS.forEach { (section, entries) ->
+                item(key = "s-$section") {
+                    Text(
+                        section,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = WoodSoft,
+                        modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+                    )
+                }
+                items(entries, key = { "e-${it.title}" }) { entry ->
+                    val badge = when (entry.key) {
+                        "instances" -> if (configs.isEmpty()) "空" else "${configs.size} 个 · $running 运行"
+                        "create" -> if (configs.isEmpty()) "从这里开始" else ""
+                        else -> entry.tab?.let {
+                            if (configs.isEmpty()) "先建服务器" else configs.first().name
+                        } ?: ""
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            .border(1.dp, WoodSoft.copy(alpha = 0.45f), RoundedCornerShape(0.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .clickable {
+                                when (entry.key) {
+                                    "create" -> onCreate()
+                                    "instances" -> onInstances()
+                                    "settings" -> onSettings()
+                                    "about" -> onAbout()
+                                    else -> entry.tab?.let(onFeature)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(entry.title, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Ink)
+                            Spacer(Modifier.height(2.dp))
+                            Text(entry.desc, fontSize = 10.sp, color = WoodSoft)
+                        }
+                        if (badge.isNotBlank()) {
+                            Text(badge, fontSize = 10.sp, color = Wood)
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(28.dp)) }
+        }
+    }
+}
+
+// ══════════════════════ 设置 ══════════════════════
+
+@Composable
+private fun SettingsPage(configs: List<InstanceConfig>, onBack: () -> Unit, onAbout: () -> Unit) {
+    val root = remember { Platform.dataRoot }
+    val totalSize = remember(configs.size) {
+        runCatching { dirSize(root) }.getOrDefault(0L)
+    }
+    val backupSize = remember(configs.size) {
+        runCatching { dirSize("$root/backups") }.getOrDefault(0L)
+    }
+    val instancesSize = remember(configs.size) {
+        runCatching { dirSize("$root/instances") }.getOrDefault(0L)
+    }
+    var msg by remember { mutableStateOf("") }
+    val ctx = LocalContext.current
+
+    Column(Modifier.fillMaxSize().background(Paper).verticalScroll(rememberScrollState())) {
+        Bar(title = "设置", onBack = onBack)
+        Column(Modifier.padding(horizontal = 14.dp)) {
+            Text("数据", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+            InfoRow("存放位置", root)
+            InfoRow("实例占用", humanSize(instancesSize))
+            InfoRow("备份占用", humanSize(backupSize))
+            InfoRow("合计", humanSize(totalSize))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "卸载 App 会一起清掉，重要存档记得用备份页导出到手机",
+                fontSize = 10.sp,
+                color = WoodSoft,
+            )
+
+            Spacer(Modifier.height(14.dp))
+            Text("服务器", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+            InfoRow("数量", "${configs.size} 个")
+            InfoRow("自动开服", "${configs.count { it.autoStart }} 个开着")
+
+            Spacer(Modifier.height(14.dp))
+            Text("其他", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+            Row(
+                Modifier.fillMaxWidth().clickable { onAbout() }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("关于", fontSize = 12.sp, color = Ink, modifier = Modifier.weight(1f))
+                Text(">", fontSize = 12.sp, color = WoodSoft)
+            }
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    runCatching {
+                        val clip = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        clip.setPrimaryClip(android.content.ClipData.newPlainText("dataDir", root))
+                        msg = "路径已复制"
+                    }.onFailure { msg = "复制失败：${it.message}" }
+                }.padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("复制数据目录路径", fontSize = 12.sp, color = Ink, modifier = Modifier.weight(1f))
+                Text("复制", fontSize = 11.sp, color = Wood)
+            }
+            if (msg.isNotBlank()) {
+                Text(msg, fontSize = 10.sp, color = WoodSoft)
+            }
+            Spacer(Modifier.height(30.dp))
+        }
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(label, fontSize = 11.sp, color = WoodSoft, modifier = Modifier.width(84.dp))
+        Text(value, fontSize = 11.sp, color = Ink, modifier = Modifier.weight(1f))
     }
 }
 
@@ -415,7 +737,7 @@ private fun CreateScreen(
             Button(
                 onClick = {
                     busy = true
-                    msg = "准备下载核心…"
+                    msg = "准备下核心"
                     scope.launch {
                         val result = runCatching {
                             val inst = server.install(
@@ -439,7 +761,7 @@ private fun CreateScreen(
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = Grass),
-            ) { Text(if (busy) "创建中…" else "创建并下载核心") }
+            ) { Text(if (busy) "创建中" else "创建并下核心") }
             if (busy) {
                 Spacer(Modifier.height(8.dp))
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Grass)
@@ -455,9 +777,36 @@ private fun CreateScreen(
 
 // ══════════════════════ 详情页 ══════════════════════
 
-private enum class Tab(val label: String) {
-    CONSOLE("控制台"), STATUS("状态"), CONFIG("配置"), PLUGIN("插件"),
-    BACKUP("备份"), PLAYER("玩家"), TASK("任务"), FILE("文件"), FRP("穿透"),
+/** 一级底部导航：四块互不相干的事各占一格，不混在一起。 */
+private enum class RootTab(val label: String) {
+    OVERVIEW("总览"), INSTANCES("实例"), CONSOLE("控制台"), SETTINGS("设置"),
+}
+
+/** 实例详情里的二级分组：运行 / 配置 / 数据 / 网络。 */
+private enum class HostGroup(val label: String) {
+    RUN("运行"), CONFIG("配置"), DATA("数据"), NETWORK("网络");
+}
+
+/** 三级功能页，各自挂在唯一的分组下，不跨组。 */
+private enum class Tab(val label: String, val group: HostGroup) {
+    CONSOLE("控制台", HostGroup.RUN),
+    STATUS("状态", HostGroup.RUN),
+
+    SERVER("服务端设置", HostGroup.CONFIG),
+    RUNTIME("启动参数", HostGroup.CONFIG),
+    PLUGIN("插件", HostGroup.CONFIG),
+
+    FILE("文件", HostGroup.DATA),
+    BACKUP("备份", HostGroup.DATA),
+    PLAYER("玩家", HostGroup.DATA),
+    TASK("任务", HostGroup.DATA),
+
+    FRP("内网穿透", HostGroup.NETWORK),
+    PORT("端口与地址", HostGroup.NETWORK);
+
+    companion object {
+        fun of(group: HostGroup): List<Tab> = entries.filter { it.group == group }
+    }
 }
 
 @Composable
@@ -466,11 +815,16 @@ private fun InstanceDetail(
     config: InstanceConfig,
     snapshot: InstanceSnapshot?,
     javaPath: () -> String?,
+    initialTab: Tab,
+    siblings: List<InstanceConfig>,
+    onSwitch: (String) -> Unit,
     onBack: () -> Unit,
     onConfigChange: (InstanceConfig) -> Unit,
     scope: CoroutineScope,
 ) {
-    var tab by remember { mutableStateOf(Tab.CONSOLE) }
+    var group by remember(config.id) { mutableStateOf(initialTab.group) }
+    var tab by remember(config.id) { mutableStateOf(initialTab) }
+    var switchOpen by remember { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     var tip by remember { mutableStateOf("") }
     val inst = remember(config.id) { server.registry.find(config.id) }
@@ -481,6 +835,34 @@ private fun InstanceDetail(
 
     Column(Modifier.fillMaxSize().background(Paper)) {
         Bar(title = config.name, onBack = onBack) {
+            // 实例多于一个时，点名字换实例，不再单独开一层页
+            if (siblings.size > 1) {
+                Box {
+                    Text(
+                        "切换",
+                        fontSize = 11.sp,
+                        color = Wood,
+                        modifier = Modifier.clickable { switchOpen = true }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    DropdownMenu(expanded = switchOpen, onDismissRequest = { switchOpen = false }) {
+                        siblings.forEach { other ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        other.name + if (other.id == config.id) "（当前）" else "",
+                                        fontSize = 12.sp,
+                                        color = if (other.id == config.id) WoodSoft else Ink,
+                                    )
+                                },
+                                onClick = {
+                                    switchOpen = false
+                                    if (other.id != config.id) onSwitch(other.id)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
             Text(
                 if (copying) "复制中" else "复制",
                 fontSize = 11.sp,
@@ -508,30 +890,49 @@ private fun InstanceDetail(
         if (tip.isNotBlank()) {
             Text(tip, fontSize = 10.sp, color = WoodSoft, modifier = Modifier.padding(horizontal = 12.dp))
         }
+        // 二级：运行 / 配置 / 数据 / 网络，四个分组各管一摊
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)) {
+            HostGroup.entries.forEach { g ->
+                val active = group == g
+                Box(
+                    Modifier.weight(1f).clickable {
+                        group = g
+                        tab = Tab.of(g).first()
+                    }.padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        g.label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) Wood else WoodSoft,
+                    )
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.4f)))
+
+        // 三级：当前分组下的具体功能，组内才出现
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp)
                 .horizontalScroll(rememberScrollState()),
         ) {
-            Tab.entries.forEach { t ->
+            Tab.of(group).forEach { t ->
                 val active = tab == t
                 Box(
                     Modifier.clickable { tab = t }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            t.label,
-                            fontSize = 12.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                            color = if (active) Wood else WoodSoft,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Box(
-                            Modifier.height(2.dp).width(28.dp)
-                                .background(if (active) Wood else Color.Transparent),
-                        )
-                    }
+                    Text(
+                        t.label,
+                        fontSize = 12.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) Wood else WoodSoft,
+                        modifier = Modifier
+                            .background(if (active) Faint else Color.Transparent)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
         }
@@ -553,7 +954,8 @@ private fun InstanceDetail(
                 onStop = { scope.launch { runCatching { inst?.stop() } } },
                 onKill = { scope.launch { runCatching { inst?.kill() } } },
             )
-            Tab.CONFIG -> ConfigTab(inst = inst, config = config, onChange = onConfigChange)
+            Tab.SERVER -> ServerPropertiesTab(inst = inst)
+            Tab.RUNTIME -> RuntimeTab(inst = inst, config = config, onChange = onConfigChange)
             Tab.STATUS -> StatusTab(snapshot = snapshot, config = config, state = state, instanceDir = inst?.instanceDir)
             Tab.PLUGIN -> PluginTab(inst = inst)
             Tab.BACKUP -> BackupTab(server = server, config = config, inst = inst, scope = scope)
@@ -561,7 +963,7 @@ private fun InstanceDetail(
             Tab.TASK -> TaskTab(server = server, config = config, scope = scope)
             Tab.FILE -> FileTab(inst = inst)
             Tab.FRP -> FrpTab(server = server, config = config)
-
+            Tab.PORT -> PortTab(config = config, onChange = onConfigChange)
         }
     }
 }
@@ -772,37 +1174,40 @@ private fun ConsoleTab(
 }
 
 @Composable
-private fun ConfigTab(
-    inst: ServerInstance?,
-    config: InstanceConfig,
-    onChange: (InstanceConfig) -> Unit,
-) {
+private fun ServerPropertiesTab(inst: ServerInstance?) {
     if (inst == null) return
     var props by remember(inst.config.id) { mutableStateOf(inst.properties.readAll()) }
     var eula by remember(inst.config.id) { mutableStateOf(inst.properties.eulaAccepted()) }
     var msg by remember { mutableStateOf("") }
-    // server.properties 全量编辑：改动先攒在 dirty，点保存才落盘
     var query by remember(inst.config.id) { mutableStateOf("") }
-    var group by remember(inst.config.id) { mutableStateOf<PropertiesSchema.Group?>(null) }
+    var schemaGroup by remember(inst.config.id) { mutableStateOf<PropertiesSchema.Group?>(null) }
     var rawMode by remember(inst.config.id) { mutableStateOf(false) }
     var dirty by remember(inst.config.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
     var newKey by remember(inst.config.id) { mutableStateOf("") }
     var newValue by remember(inst.config.id) { mutableStateOf("") }
 
-    // 运行参数（存在 instances.json 里，不写 server.properties）
-    var maxMemory by remember(inst.config.id) { mutableStateOf(config.maxMemoryMb.toString()) }
-    var minMemory by remember(inst.config.id) { mutableStateOf(config.minMemoryMb.toString()) }
-    var autoRestart by remember(inst.config.id, config.autoRestart) { mutableStateOf(config.autoRestart) }
-    var autoStart by remember(inst.config.id, config.autoStart) { mutableStateOf(config.autoStart) }
-    var restartDelay by remember(inst.config.id) { mutableStateOf(config.restartDelaySeconds.toString()) }
-    var jvmArgs by remember(inst.config.id) { mutableStateOf(config.extraJvmArgs) }
-    var serverArgs by remember(inst.config.id) { mutableStateOf(config.extraServerArgs) }
-    var javaPathText by remember(inst.config.id) { mutableStateOf(config.javaPath.orEmpty()) }
-
-
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        // EULA 是能不能启动的前提，单独一块，不跟配置项混
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("服务端配置", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood,
+            Column(Modifier.weight(1f)) {
+                Text("Mojang EULA", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Ink)
+                Text("没同意就起不来，服务端会直接退出", fontSize = 9.sp, color = WoodSoft)
+            }
+            Switch(
+                checked = eula,
+                onCheckedChange = { on ->
+                    runCatching { if (on) inst.properties.acceptEula() else inst.properties.deleteKey("eula") }
+                    eula = inst.properties.eulaAccepted()
+                    msg = if (eula) "已同意 EULA" else "已撤回，服务端将无法启动"
+                },
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
+        Spacer(Modifier.height(10.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("server.properties", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood,
                 modifier = Modifier.weight(1f))
             Text(
                 if (rawMode) "改回表单" else "原始键值",
@@ -815,7 +1220,7 @@ private fun ConfigTab(
 
         if (rawMode) {
             Text(
-                "server.properties 里全部 ${props.size} 个键，含新版本新增和自定义项，改完一起保存",
+                "文件里全部 ${props.size} 个键，含新版本新增和自定义项，改完一起保存",
                 fontSize = 10.sp,
                 color = WoodSoft,
             )
@@ -828,11 +1233,7 @@ private fun ConfigTab(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(key, fontSize = 11.sp, color = Ink, fontFamily = FontFamily.Monospace)
-                        Text(
-                            spec?.label ?: "未收录，按原样保存",
-                            fontSize = 9.sp,
-                            color = WoodSoft,
-                        )
+                        Text(spec?.label ?: "未收录，按原样保存", fontSize = 9.sp, color = WoodSoft)
                     }
                     Spacer(Modifier.width(6.dp))
                     OutlinedTextField(
@@ -907,22 +1308,22 @@ private fun ConfigTab(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 FilterChip(
-                    selected = group == null,
-                    onClick = { group = null },
+                    selected = schemaGroup == null,
+                    onClick = { schemaGroup = null },
                     label = { Text("全部 ${PropertiesSchema.specs.size}", fontSize = 10.sp) },
                     shape = RoundedCornerShape(0.dp),
                 )
                 PropertiesSchema.Group.values().forEach { g ->
                     FilterChip(
-                        selected = group == g,
-                        onClick = { group = g },
+                        selected = schemaGroup == g,
+                        onClick = { schemaGroup = g },
                         label = { Text(g.label, fontSize = 10.sp) },
                         shape = RoundedCornerShape(0.dp),
                     )
                 }
             }
             Spacer(Modifier.height(4.dp))
-            val shown = PropertiesSchema.search(query).filter { group == null || it.group == group }
+            val shown = PropertiesSchema.search(query).filter { schemaGroup == null || it.group == schemaGroup }
             if (shown.isEmpty()) Text("没有匹配的配置项", fontSize = 11.sp, color = WoodSoft)
             shown.forEach { spec ->
                 PropertyRow(
@@ -949,69 +1350,19 @@ private fun ConfigTab(
                 Text("放弃修改", fontSize = 11.sp, color = WoodSoft, modifier = Modifier.clickable { dirty = emptyMap() })
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
         Spacer(Modifier.height(10.dp))
-        Text("运行", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
-        Field("最大内存 MB", maxMemory) { maxMemory = it.filter { c -> c.isDigit() } }
-        Field("最小内存 MB", minMemory) { minMemory = it.filter { c -> c.isDigit() } }
-        Field("重启延迟秒", restartDelay) { restartDelay = it.filter { c -> c.isDigit() } }
-        Field("额外 JVM 参数（空格分隔）", jvmArgs) { jvmArgs = it }
-        Field("额外服务端参数", serverArgs) { serverArgs = it }
-        Field("java 可执行文件路径（留空用宿主的）", javaPathText) { javaPathText = it }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(
-                selected = autoRestart,
-                onClick = { autoRestart = !autoRestart },
-                label = { Text("崩溃自动重启", fontSize = 10.sp) },
-                shape = RoundedCornerShape(0.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            FilterChip(
-                selected = autoStart,
-                onClick = { autoStart = !autoStart },
-                label = { Text("进服务自动开服", fontSize = 10.sp) },
-                shape = RoundedCornerShape(0.dp),
-            )
-            Spacer(Modifier.width(6.dp))
-            FilterChip(
-                selected = eula,
-                onClick = {
-                    eula = !eula
-                    if (eula) inst.properties.acceptEula()
-                    msg = if (eula) "已同意 EULA" else "已撤回同意"
-                },
-                label = { Text("同意 EULA", fontSize = 10.sp) },
-                shape = RoundedCornerShape(0.dp),
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
         Button(
             onClick = {
                 runCatching {
                     inst.properties.writeAny(dirty)
                     props = inst.properties.readAll()
                     dirty = emptyMap()
-                    onChange(
-                        config.copy(
-                            maxMemoryMb = maxMemory.toIntOrNull()?.coerceIn(512, 8192) ?: config.maxMemoryMb,
-                            minMemoryMb = minMemory.toIntOrNull()?.coerceIn(128, 4096) ?: config.minMemoryMb,
-                            restartDelaySeconds = restartDelay.toIntOrNull()?.coerceIn(0, 300)
-                                ?: config.restartDelaySeconds,
-                            autoRestart = autoRestart,
-                            autoStart = autoStart,
-                            extraJvmArgs = jvmArgs.trim(),
-                            extraServerArgs = serverArgs.trim(),
-                            javaPath = javaPathText.trim().ifEmpty { null },
-                        ),
-                    )
                     msg = "已保存 ${props.size} 项，重启实例后生效"
                 }.onFailure { msg = "保存失败：${it.message}" }
             },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Wood),
-        ) { Text("保存配置") }
+        ) { Text("保存服务端配置") }
         if (msg.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(msg, fontSize = 11.sp, color = WoodSoft)
@@ -1093,6 +1444,147 @@ private fun PropertyRow(
                 },
             )
         }
+    }
+}
+
+/** 启动参数：内存、JVM 与服务端参数、java 路径、自动重启、自动开服。只改 instances.json。 */
+@Composable
+private fun RuntimeTab(inst: ServerInstance?, config: InstanceConfig, onChange: (InstanceConfig) -> Unit) {
+    if (inst == null) return
+    var msg by remember { mutableStateOf("") }
+    var maxMemory by remember(inst.config.id) { mutableStateOf(config.maxMemoryMb.toString()) }
+    var minMemory by remember(inst.config.id) { mutableStateOf(config.minMemoryMb.toString()) }
+    var autoRestart by remember(inst.config.id, config.autoRestart) { mutableStateOf(config.autoRestart) }
+    var autoStart by remember(inst.config.id, config.autoStart) { mutableStateOf(config.autoStart) }
+    var restartDelay by remember(inst.config.id) { mutableStateOf(config.restartDelaySeconds.toString()) }
+    var jvmArgs by remember(inst.config.id) { mutableStateOf(config.extraJvmArgs) }
+    var serverArgs by remember(inst.config.id) { mutableStateOf(config.extraServerArgs) }
+    var javaPathText by remember(inst.config.id) { mutableStateOf(config.javaPath.orEmpty()) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Text("内存", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Text("手机上给多了系统会杀后台，1024~2048 是常见值", fontSize = 9.sp, color = WoodSoft)
+        Field("最大内存 MB", maxMemory) { maxMemory = it.filter { c -> c.isDigit() } }
+        Field("最小内存 MB", minMemory) { minMemory = it.filter { c -> c.isDigit() } }
+
+        Spacer(Modifier.height(10.dp))
+        Text("启动命令", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Field("额外 JVM 参数（空格分隔）", jvmArgs) { jvmArgs = it }
+        Field("额外服务端参数", serverArgs) { serverArgs = it }
+        Field("java 路径（留空用启动器自带的）", javaPathText) { javaPathText = it }
+
+        Spacer(Modifier.height(10.dp))
+        Text("守护", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Field("重启延迟秒", restartDelay) { restartDelay = it.filter { c -> c.isDigit() } }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(
+                selected = autoRestart,
+                onClick = { autoRestart = !autoRestart },
+                label = { Text("崩溃自动重启", fontSize = 10.sp) },
+                shape = RoundedCornerShape(0.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            FilterChip(
+                selected = autoStart,
+                onClick = { autoStart = !autoStart },
+                label = { Text("进服务自动开服", fontSize = 10.sp) },
+                shape = RoundedCornerShape(0.dp),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                runCatching {
+                    onChange(
+                        config.copy(
+                            maxMemoryMb = maxMemory.toIntOrNull()?.coerceIn(512, 8192) ?: config.maxMemoryMb,
+                            minMemoryMb = minMemory.toIntOrNull()?.coerceIn(128, 4096) ?: config.minMemoryMb,
+                            restartDelaySeconds = restartDelay.toIntOrNull()?.coerceIn(0, 300)
+                                ?: config.restartDelaySeconds,
+                            autoRestart = autoRestart,
+                            autoStart = autoStart,
+                            extraJvmArgs = jvmArgs.trim(),
+                            extraServerArgs = serverArgs.trim(),
+                            javaPath = javaPathText.trim().ifEmpty { null },
+                        ),
+                    )
+                    msg = "已保存，下次启动生效"
+                }.onFailure { msg = "保存失败：${it.message}" }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Wood),
+        ) { Text("保存启动参数") }
+        if (msg.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(msg, fontSize = 11.sp, color = WoodSoft)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 端口与地址：对外怎么连、端口有没有跟别人撞、server.properties 是否对上。 */
+@Composable
+private fun PortTab(config: InstanceConfig, onChange: (InstanceConfig) -> Unit) {
+    var portText by remember(config.id, config.port) { mutableStateOf(config.port.toString()) }
+    var msg by remember { mutableStateOf("") }
+    var boundIp by remember(config.id) { mutableStateOf("") }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Text("对外端口", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Text("改完要在「服务端设置」里把 server-port 调成一样，否则服务端听的是别的端口", fontSize = 9.sp, color = WoodSoft)
+        Field("实例端口", portText) { portText = it.filter { c -> c.isDigit() } }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    val p = portText.toIntOrNull()
+                    if (p == null || p !in 1..65535) {
+                        msg = "端口要在 1~65535"
+                    } else {
+                        runCatching { onChange(config.copy(port = p)) }
+                            .onSuccess { msg = "已改为 $p，记得同步 server-port" }
+                            .onFailure { msg = "改不了：${it.message}" }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Wood),
+                modifier = Modifier.height(32.dp),
+            ) { Text("保存端口", fontSize = 11.sp) }
+        }
+        if (msg.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(msg, fontSize = 11.sp, color = WoodSoft)
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
+        Spacer(Modifier.height(10.dp))
+        Text("局域网怎么连", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Text(
+            "同一 WiFi 下，别人在多人游戏里直接填「本机IP:${config.port}」。"
+                + "本机 IP 在手机设置里看，形如 192.168.x.x。",
+            fontSize = 10.sp,
+            color = WoodSoft,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("公网", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Text(
+            "没有公网 IP 就用「内网穿透」那页填 frp 参数；有公网 IP 的话，"
+                + "在路由器把 ${config.port} 端口转发到这台手机。",
+            fontSize = 10.sp,
+            color = WoodSoft,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
+        Spacer(Modifier.height(10.dp))
+        Text("端口占用", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Text(
+            "新建或修改实例时已经查过冲突；运行中端口被别的进程抢了，服务端日志里会有 "
+                + "Address already in use，去控制台翻一眼就知道。",
+            fontSize = 10.sp,
+            color = WoodSoft,
+        )
+        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -1642,7 +2134,7 @@ private fun StatusTab(
             Metric("在线", "${snapshot?.onlinePlayers ?: 0} 人", Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth()) {
-            Metric("磁盘占用", if (disk >= 0) humanSize(disk) else "统计中…", Modifier.weight(1f))
+            Metric("磁盘占用", if (disk >= 0) humanSize(disk) else "统计中", Modifier.weight(1f))
             Metric("内存上限", "${config.maxMemoryMb} MB", Modifier.weight(1f))
             Metric("崩溃重启", if (config.autoRestart) "开" else "关", Modifier.weight(1f))
             Metric("自动开服", if (config.autoStart) "开" else "关", Modifier.weight(1f))
@@ -2151,7 +2643,7 @@ private fun FileTab(inst: ServerInstance?) {
             Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Wood)
                 Spacer(Modifier.width(6.dp))
-                Text("下载中…", fontSize = 11.sp, color = WoodSoft)
+                Text("下载中", fontSize = 11.sp, color = WoodSoft)
             }
         }
         if (message.isNotEmpty()) {

@@ -181,7 +181,7 @@ class HostViewModel(
     /** 加载核心列表：AAR 自动按 FastMirror → BMCL → PaperMC 探测。 */
     fun loadCores() {
         scope.launch {
-            _state.value = _state.value.copy(busy = true, message = "正在探测下载源…")
+            _state.value = _state.value.copy(busy = true, message = "试下载源")
             try {
                 val cores = withContext(Dispatchers.IO) { server.catalog.listCores() }
                 cacheCores(cores, server.catalog.activeSource)
@@ -204,7 +204,7 @@ class HostViewModel(
         _state.value = _state.value.copy(
             selectedCore = core, selectedVersion = null, selectedBuild = null,
             versions = emptyList(), builds = emptyList(), installed = false,
-            message = "正在加载 ${core.name} 的版本…",
+            message = "拉 ${core.name} 版本列表",
         )
         scope.launch {
             try {
@@ -220,7 +220,7 @@ class HostViewModel(
         val core = _state.value.selectedCore ?: return
         _state.value = _state.value.copy(
             selectedVersion = version, selectedBuild = null, builds = emptyList(),
-            installed = false, message = "正在加载构建…",
+            installed = false, message = "拉构建列表",
         )
         scope.launch {
             try {
@@ -261,7 +261,7 @@ class HostViewModel(
             return
         }
         scope.launch {
-            _state.value = _state.value.copy(busy = true, message = "下载服务端核心…")
+            _state.value = _state.value.copy(busy = true, message = "下核心")
             try {
                 val installed = withContext(Dispatchers.IO) {
                     server.installFromBuild(
@@ -302,7 +302,7 @@ class HostViewModel(
             return
         }
         scope.launch {
-            _state.value = _state.value.copy(busy = true, message = "启动中…")
+            _state.value = _state.value.copy(busy = true, message = "起服中")
             try {
                 withContext(Dispatchers.IO) { server.registry.get(id).start() }
                 _state.value = _state.value.copy(busy = false, running = true, message = "服务端已启动，同 WiFi 下用手机 IP 连接")
