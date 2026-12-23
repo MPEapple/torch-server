@@ -17,7 +17,7 @@ Apache License 2.0，另附 [LICENSE-AGENT](LICENSE-AGENT) 附加条款：未经
 
 | 模块 | 能力 | 状态 |
 |---|---|---|
-| 实例管理 | 创建 / 配置 / 启动 / 停止 / 强杀 / 删除 / 多实例 | ✅ |
+| 实例管理 | 创建 / 配置 / 启动 / 停止 / 强杀 / 删除 / 多实例、端口冲突预检 | ✅ |
 | 核心下载 | Vanilla / Paper / Spigot / Fabric / Forge / NeoForge / 基岩版，sha1 校验 | ✅ |
 | 版本列表 | 拉取 Mojang 版本清单 | ✅ |
 | 配置 | server.properties 可视化读写（未知项保留）、eula 需用户显式同意 | ✅ |
@@ -25,7 +25,7 @@ Apache License 2.0，另附 [LICENSE-AGENT](LICENSE-AGENT) 附加条款：未经
 | 控制台 | 实时日志流、指令下发（say/list/stop…） | ✅ |
 | 定时任务 | 标准 5 段 cron：重启 / 停止 / 备份 / 自定义指令 | ✅ |
 | 备份 | zip 打包 / 恢复 / 索引 / 删除（防目录穿越）、每实例保留 N 份自动清旧 | ✅ |
-| 玩家管理 | 白名单 / OP / 封禁（原生 JSON 读写） | ✅ |
+| 玩家管理 | 白名单 / OP / 封禁（原生 JSON 读写）、按名字推导离线 UUID（md5 OfflinePlayer + v3 位） | ✅ |
 | 监控 | TPS / 在线人数（日志解析）、CPU / 内存快照流 | ✅ |
 | 控制台日志 | 按天落盘 `logs/console-yyyy-MM-dd.log`，7 天保留，单文件 4 MB 封顶 | ✅ |
 | 批量操作 | `startAll()` / `stopAll()` 逐实例回传 `BatchResult`，单个失败不中断 | ✅ |
