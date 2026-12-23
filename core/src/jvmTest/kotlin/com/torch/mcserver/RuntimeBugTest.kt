@@ -102,5 +102,6 @@ class RuntimeBugTest {
         assertNotNull(again)
         assertEquals(id, again.config.id)
         Platform.deleteRecursively(tmp)
+        Unit
     }
 }
