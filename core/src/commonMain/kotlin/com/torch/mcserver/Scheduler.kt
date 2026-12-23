@@ -18,9 +18,10 @@ class Scheduler(
     private val registry: InstanceRegistry,
     private val backups: BackupManager,
     private val scope: CoroutineScope,
+    private val tasksFile: String = "${Platform.dataRoot}/tasks.json",
     private val json: Json = Json { prettyPrint = true; ignoreUnknownKeys = true },
 ) {
-    private val tasksPath get() = "${Platform.dataRoot}/tasks.json"
+    private val tasksPath get() = tasksFile
     private val _tasks = mutableListOf<ScheduledTask>()
     private var ticker: Job? = null
 
@@ -56,6 +57,14 @@ class Scheduler(
 
     fun remove(id: String) {
         _tasks.removeAll { it.id == id }
+        persist()
+    }
+
+    /** 启用或停用任务。停用只改标记，配置和重新启用后的触发时间都保留。 */
+    fun setEnabled(id: String, enabled: Boolean) {
+        val index = _tasks.indexOfFirst { it.id == id }
+        if (index < 0) throw ServerException(ErrorCode.NOT_FOUND, "定时任务不存在: $id")
+        _tasks[index] = _tasks[index].copy(enabled = enabled)
         persist()
     }
 

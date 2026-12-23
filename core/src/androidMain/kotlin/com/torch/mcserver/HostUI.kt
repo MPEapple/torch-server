@@ -104,7 +104,7 @@ class HostViewModel(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val prefs: SharedPreferences = context.getSharedPreferences("torch_host_cache", Context.MODE_PRIVATE)
     private val cacheJson = Json { ignoreUnknownKeys = true }
-    private val server: TorchServer by lazy {
+    val server: TorchServer by lazy {
         // 数据目录由 AAR 自己建：filesDir/TouchServer，每次进入自动检测。
         TorchServerAndroid.configureDataRoot(HostDataDir.resolve(context))
         TorchServer(scope)
@@ -414,6 +414,13 @@ private fun HostMainScreen(
     }
     val vm: HostViewModel = viewModel(factory = factory)
     val state by vm.state.collectAsState()
+    var managing by remember { mutableStateOf(false) }
+
+    // 管理界面与开服页共用同一个 TorchServer，实例状态不会两边打架
+    if (managing) {
+        TorchManageScreen(server = vm.server, javaPath = javaPath, onBack = { managing = false })
+        return
+    }
 
     Column(
         Modifier.fillMaxSize().background(Cream).verticalScroll(rememberScrollState())
@@ -427,6 +434,13 @@ private fun HostMainScreen(
             Text("手机开服", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Wood)
         }
         Text("核心 · 版本 · 构建由 AAR 自动探测三源", fontSize = 12.sp, color = WoodSoft)
+
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { managing = true },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Green),
+        ) { Text("进入实例管理（控制台 / 配置 / 插件 / 备份 / 玩家 / 任务 / 文件）", fontSize = 12.sp) }
 
         Spacer(Modifier.height(10.dp))
         Text("当前下载源：${state.activeSource.label}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Green)

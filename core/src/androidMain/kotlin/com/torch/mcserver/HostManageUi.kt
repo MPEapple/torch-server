@@ -1,0 +1,1317 @@
+package com.torch.mcserver
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// ── 配色：纸质底 + 木色边 + 草地绿，与启动器同族，不用科技风深色 ──
+private val Paper = Color(0xFFF3EBDD)
+private val Wood = Color(0xFF6B4A2F)
+private val WoodSoft = Color(0xFF9C7B5C)
+private val Grass = Color(0xFF4E7A3A)
+private val Rust = Color(0xFFB4453B)
+private val Ink = Color(0xFF2C2C2C)
+
+private const val CONSOLE_CAP = 600
+
+/**
+ * 实例管理界面：开服页点「管理」进入，复用同一份 [TorchServer]，
+ * 两个界面看到的是同一个 registry，不会出现两边状态打架。
+ *
+ * 功能面对齐服务端面板：实例增删、启停与强杀、实时控制台与指令、
+ * server.properties 可视化、插件启停、备份恢复、白名单与 OP、定时任务、文件浏览、性能曲线。
+ * 布局按手机重排：列表 → 详情分页签，不做桌面三栏。
+ */
+@Composable
+fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+
+    var configs by remember { mutableStateOf<List<InstanceConfig>>(emptyList()) }
+    var snapshots by remember { mutableStateOf<Map<String, InstanceSnapshot>>(emptyMap()) }
+    var detailId by remember { mutableStateOf<String?>(null) }
+    var creating by remember { mutableStateOf(false) }
+
+    // 秒级刷新：状态、CPU、内存、在线人数
+    LaunchedEffect(Unit) {
+        while (true) {
+            configs = server.registry.configs.value
+            snapshots = runCatching { server.registry.snapshots().associateBy { it.config.id } }
+                .getOrDefault(emptyMap())
+            delay(1500)
+        }
+    }
+
+    if (creating) {
+        CreateScreen(
+            server = server,
+            javaPath = javaPath,
+            onDone = { creating = false },
+            onBack = { creating = false },
+        )
+        return
+    }
+
+    val id = detailId
+    if (id == null) {
+        InstanceList(
+            configs = configs,
+            snapshots = snapshots,
+            onBack = onBack,
+            onCreate = { creating = true },
+            onOpen = { detailId = it },
+            onStart = { cfg ->
+                scope.launch { runCatching { startInstance(server, cfg, javaPath()) } }
+            },
+            onStop = { cfg -> scope.launch { runCatching { server.registry.get(cfg.id).stop() } } },
+            onDelete = { cfg ->
+                scope.launch { runCatching { server.registry.remove(cfg.id, deleteFiles = true) } }
+            },
+        )
+    } else {
+        val cfg = configs.firstOrNull { it.id == id }
+        if (cfg == null) {
+            detailId = null
+        } else {
+            InstanceDetail(
+                server = server,
+                config = cfg,
+                snapshot = snapshots[id],
+                javaPath = javaPath,
+                onBack = { detailId = null },
+                onConfigChange = { server.registry.update(it) },
+                scope = scope,
+            )
+        }
+    }
+}
+
+private suspend fun startInstance(server: TorchServer, cfg: InstanceConfig, java: String?) {
+    val inst = server.registry.get(cfg.id)
+    if (!inst.properties.eulaAccepted()) throw ServerException(ErrorCode.ILLEGAL_STATE, "请先同意 EULA")
+    if (cfg.javaPath == null && java != null) server.registry.update(cfg.copy(javaPath = java))
+    server.registry.find(cfg.id)?.start()
+}
+
+// ══════════════════════ 列表页 ══════════════════════
+
+@Composable
+private fun InstanceList(
+    configs: List<InstanceConfig>,
+    snapshots: Map<String, InstanceSnapshot>,
+    onBack: () -> Unit,
+    onCreate: () -> Unit,
+    onOpen: (String) -> Unit,
+    onStart: (InstanceConfig) -> Unit,
+    onStop: (InstanceConfig) -> Unit,
+    onDelete: (InstanceConfig) -> Unit,
+) {
+    Column(Modifier.fillMaxSize().background(Paper)) {
+        Bar(title = "手机开服", onBack = onBack) {
+            Text(
+                "新建",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Wood,
+                modifier = Modifier.clickable { onCreate() }.padding(8.dp),
+            )
+        }
+        if (configs.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("还没有服务器", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Wood)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "原生支持原版与 Paper，内置 Java 直接跑在手机上",
+                    fontSize = 12.sp,
+                    color = WoodSoft,
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = onCreate,
+                    colors = ButtonDefaults.buttonColors(containerColor = Grass),
+                ) { Text("建一个") }
+            }
+            return@Column
+        }
+        LazyColumn(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+            items(configs, key = { it.id }) { cfg ->
+                val snap = snapshots[cfg.id]
+                val state = snap?.state ?: InstanceState.STOPPED
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                        .border(1.dp, WoodSoft, RoundedCornerShape(0.dp))
+                        .background(Color.White)
+                        .clickable { onOpen(cfg.id) }
+                        .padding(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            state.label(),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier
+                                .background(state.color(), RoundedCornerShape(0.dp))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(cfg.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "${cfg.version} · ${cfg.coreType.label} · 端口 ${cfg.port} · ${cfg.maxMemoryMb} MB",
+                        fontSize = 11.sp,
+                        color = WoodSoft,
+                    )
+                    if (snap != null && (state == InstanceState.RUNNING || state == InstanceState.STARTING)) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "CPU ${"%.0f".format(snap.cpuPercent)}% · 内存 ${snap.memoryMb} MB · 在线 ${snap.onlinePlayers}" +
+                                (snap.tps?.let { " · TPS ${"%.1f".format(it)}" } ?: ""),
+                            fontSize = 11.sp,
+                            color = WoodSoft,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val busy = state == InstanceState.STARTING || state == InstanceState.STOPPING
+                        Button(
+                            onClick = { if (state == InstanceState.RUNNING) onStop(cfg) else onStart(cfg) },
+                            enabled = !busy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (state == InstanceState.RUNNING) Rust else Grass,
+                            ),
+                            modifier = Modifier.height(36.dp),
+                        ) { Text(if (state == InstanceState.RUNNING) "停止" else "启动", fontSize = 12.sp) }
+                        Text(
+                            "删除",
+                            fontSize = 12.sp,
+                            color = Rust,
+                            modifier = Modifier.clickable { onDelete(cfg) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}
+
+// ══════════════════════ 新建页 ══════════════════════
+
+@Composable
+private fun CreateScreen(
+    server: TorchServer,
+    javaPath: () -> String?,
+    onDone: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("我的服务器") }
+    var version by remember { mutableStateOf("1.20.1") }
+    var core by remember { mutableStateOf(CoreType.PAPER) }
+    var memory by remember { mutableStateOf("2048") }
+    var port by remember { mutableStateOf("25565") }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf("") }
+    var versions by remember { mutableStateOf(listOf("1.20.1", "1.20.4", "1.21.1")) }
+
+    LaunchedEffect(Unit) {
+        versions = runCatching { server.downloader.listVanillaVersions(30) }
+            .getOrDefault(versions)
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(Paper).verticalScroll(rememberScrollState()),
+    ) {
+        Bar(title = "新建服务器", onBack = onBack)
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Field("名称", name) { name = it }
+            Field("MC 版本", version) { version = it }
+            Text("核心", fontSize = 12.sp, color = Wood)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(CoreType.VANILLA, CoreType.PAPER, CoreType.FABRIC).forEach { c ->
+                    FilterChip(
+                        selected = core == c,
+                        onClick = { core = c },
+                        label = { Text(c.label, fontSize = 12.sp) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "可选版本：" + versions.take(8).joinToString(" / "),
+                fontSize = 10.sp,
+                color = WoodSoft,
+            )
+            Spacer(Modifier.height(10.dp))
+            Field("内存 MB", memory) { memory = it }
+            Field("端口", port) { port = it }
+
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    busy = true
+                    msg = "准备下载核心…"
+                    scope.launch {
+                        val result = runCatching {
+                            val inst = server.install(
+                                name = name.trim().ifBlank { "服务器" },
+                                version = version.trim(),
+                                coreType = core,
+                                maxMemoryMb = memory.toIntOrNull()?.coerceIn(512, 8192) ?: 2048,
+                                onProgress = { p ->
+                                    msg = if (p.total > 0) "下载 ${p.fileName} ${(p.fraction * 100).toInt()}%"
+                                    else "下载 ${p.fileName} ${p.downloaded / 1024} KB"
+                                },
+                            )
+                            javaPath()?.let { server.registry.update(inst.config.copy(javaPath = it)) }
+                            inst
+                        }
+                        busy = false
+                        result.onSuccess { onDone() }
+                            .onFailure { msg = "失败：${it.message}" }
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Grass),
+            ) { Text(if (busy) "创建中…" else "创建并下载核心") }
+            if (busy) {
+                Spacer(Modifier.height(8.dp))
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Grass)
+            }
+            if (msg.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(msg, fontSize = 12.sp, color = if (msg.startsWith("失败")) Rust else Wood)
+            }
+            Spacer(Modifier.height(30.dp))
+        }
+    }
+}
+
+// ══════════════════════ 详情页 ══════════════════════
+
+private enum class Tab(val label: String) {
+    CONSOLE("控制台"), STATUS("状态"), CONFIG("配置"), PLUGIN("插件"),
+    BACKUP("备份"), PLAYER("玩家"), TASK("任务"), FILE("文件"),
+}
+
+@Composable
+private fun InstanceDetail(
+    server: TorchServer,
+    config: InstanceConfig,
+    snapshot: InstanceSnapshot?,
+    javaPath: () -> String?,
+    onBack: () -> Unit,
+    onConfigChange: (InstanceConfig) -> Unit,
+    scope: CoroutineScope,
+) {
+    var tab by remember { mutableStateOf(Tab.CONSOLE) }
+    val inst = remember(config.id) { server.registry.find(config.id) }
+    var state by remember { mutableStateOf(inst?.state?.value ?: InstanceState.STOPPED) }
+    LaunchedEffect(config.id) {
+        inst?.state?.collect { state = it }
+    }
+
+    Column(Modifier.fillMaxSize().background(Paper)) {
+        Bar(title = config.name, onBack = onBack) {
+            Text(
+                state.label(),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier.background(state.color(), RoundedCornerShape(0.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp)
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            Tab.entries.forEach { t ->
+                val active = tab == t
+                Box(
+                    Modifier.clickable { tab = t }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            t.label,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = if (active) Wood else WoodSoft,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            Modifier.height(2.dp).width(28.dp)
+                                .background(if (active) Wood else Color.Transparent),
+                        )
+                    }
+                }
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.4f)))
+
+        when (tab) {
+            Tab.CONSOLE -> ConsoleTab(
+                inst = inst,
+                state = state,
+                scope = scope,
+                onStart = {
+                    scope.launch {
+                        runCatching {
+                            if (config.javaPath == null) javaPath()?.let { onConfigChange(config.copy(javaPath = it)) }
+                            inst?.start()
+                        }
+                    }
+                },
+                onStop = { scope.launch { runCatching { inst?.stop() } } },
+                onKill = { scope.launch { runCatching { inst?.kill() } } },
+            )
+            Tab.CONFIG -> ConfigTab(inst = inst, config = config, onChange = onConfigChange)
+            Tab.STATUS -> StatusTab(snapshot = snapshot, config = config, state = state)
+            Tab.PLUGIN -> PluginTab(inst = inst)
+            Tab.BACKUP -> BackupTab(server = server, config = config, inst = inst, scope = scope)
+            Tab.PLAYER -> PlayerTab(server = server, config = config, scope = scope)
+            Tab.TASK -> TaskTab(server = server, config = config, scope = scope)
+            Tab.FILE -> FileTab(inst = inst)
+
+        }
+    }
+}
+
+@Composable
+private fun ConsoleTab(
+    inst: ServerInstance?,
+    state: InstanceState,
+    scope: CoroutineScope,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onKill: () -> Unit,
+) {
+    var lines by remember(inst?.config?.id) { mutableStateOf<List<String>>(emptyList()) }
+    var input by remember { mutableStateOf("") }
+    var reply by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(inst?.config?.id) {
+        inst?.console?.collect { line ->
+            lines = (lines + line.text).takeLast(CONSOLE_CAP)
+        }
+    }
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+    }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val busy = state == InstanceState.STARTING || state == InstanceState.STOPPING
+            Button(
+                onClick = { if (state == InstanceState.RUNNING) onStop() else onStart() },
+                enabled = !busy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (state == InstanceState.RUNNING) Rust else Grass,
+                ),
+                modifier = Modifier.height(36.dp),
+            ) { Text(if (state == InstanceState.RUNNING) "停止" else "启动", fontSize = 12.sp) }
+            if (state == InstanceState.RUNNING || state == InstanceState.STARTING) {
+                Text(
+                    "强制结束",
+                    fontSize = 12.sp,
+                    color = Rust,
+                    modifier = Modifier.clickable { onKill() }.padding(8.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier.fillMaxWidth().weight(1f)
+                .border(1.dp, WoodSoft, RoundedCornerShape(0.dp)).background(Color.White),
+        ) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(6.dp)) {
+                items(lines) { line ->
+                    Text(
+                        line,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = when {
+                            line.contains("ERROR") || line.contains("Exception") -> Rust
+                            line.contains("WARN") -> Color(0xFFB4763B)
+                            else -> Ink
+                        },
+                    )
+                }
+                if (lines.isEmpty()) {
+                    item { Text("启动后日志会在这里滚动", fontSize = 10.sp, color = WoodSoft) }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                label = { Text("服务端指令，如 list", fontSize = 11.sp) },
+                singleLine = true,
+                enabled = state == InstanceState.RUNNING,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = {
+                    val c = input.trim()
+                    if (c.isEmpty()) return@Button
+                    input = ""
+                    scope.launch {
+                        reply = runCatching { c + " → 已发送" }.getOrElse { "失败：${it.message}" }
+                        runCatching { inst?.command(c) }
+                            .onFailure { reply = "失败：${it.message}" }
+                    }
+                },
+                enabled = state == InstanceState.RUNNING,
+                colors = ButtonDefaults.buttonColors(containerColor = Wood),
+            ) { Text("发送", fontSize = 12.sp) }
+        }
+        if (reply.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(reply, fontSize = 10.sp, color = WoodSoft, fontFamily = FontFamily.Monospace)
+        }
+    }
+}
+
+@Composable
+private fun ConfigTab(
+    inst: ServerInstance?,
+    config: InstanceConfig,
+    onChange: (InstanceConfig) -> Unit,
+) {
+    if (inst == null) return
+    var props by remember(inst.config.id) { mutableStateOf(inst.properties.readAll()) }
+    var memory by remember(inst.config.id) { mutableStateOf(config.maxMemoryMb.toString()) }
+    var eula by remember(inst.config.id) { mutableStateOf(inst.properties.eulaAccepted()) }
+    var msg by remember { mutableStateOf("") }
+
+    fun put(key: String, value: String) { props = props.toMutableMap().also { it[key] = value } }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Field("MOTD", props["motd"].orEmpty()) { put("motd", it) }
+        Field("端口", props["server-port"] ?: "25565") { put("server-port", it) }
+        Field("最大人数", props["max-players"] ?: "20") { put("max-players", it) }
+        Field("视距", props["view-distance"] ?: "10") { put("view-distance", it) }
+        Field("模拟距离", props["simulation-distance"] ?: "10") { put("simulation-distance", it) }
+        Text("难度", fontSize = 12.sp, color = Wood)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("peaceful", "easy", "normal", "hard").forEach { d ->
+                FilterChip(
+                    selected = props["difficulty"] == d,
+                    onClick = { put("difficulty", d) },
+                    label = { Text(d, fontSize = 10.sp) },
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(
+                selected = props["pvp"] == "true",
+                onClick = { put("pvp", if (props["pvp"] == "true") "false" else "true") },
+                label = { Text("PVP", fontSize = 11.sp) },
+            )
+            Spacer(Modifier.width(6.dp))
+            FilterChip(
+                selected = props["white-list"] == "true",
+                onClick = { put("white-list", if (props["white-list"] == "true") "false" else "true") },
+                label = { Text("白名单", fontSize = 11.sp) },
+            )
+            Spacer(Modifier.width(6.dp))
+            FilterChip(
+                selected = props["online-mode"] == "true",
+                onClick = { put("online-mode", if (props["online-mode"] == "true") "false" else "true") },
+                label = { Text("正版验证", fontSize = 11.sp) },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Field("分配内存 MB", memory) { memory = it }
+        FilterChip(
+            selected = eula,
+            onClick = {
+                eula = !eula
+                if (eula) inst.properties.acceptEula()
+                msg = if (eula) "已同意 EULA" else "已撤回同意"
+            },
+            label = { Text("我已同意 Mojang EULA", fontSize = 11.sp) },
+        )
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = {
+                runCatching {
+                    inst.properties.write(
+                        ServerProperties.Values(
+                            motd = props["motd"],
+                            port = props["server-port"]?.toIntOrNull(),
+                            maxPlayers = props["max-players"]?.toIntOrNull(),
+                            onlineMode = props["online-mode"]?.toBooleanStrictOrNull(),
+                            difficulty = props["difficulty"],
+                            viewDistance = props["view-distance"]?.toIntOrNull(),
+                            simulationDistance = props["simulation-distance"]?.toIntOrNull(),
+                            pvp = props["pvp"]?.toBooleanStrictOrNull(),
+                            whiteList = props["white-list"]?.toBooleanStrictOrNull(),
+                        ),
+                    )
+                    onChange(config.copy(maxMemoryMb = memory.toIntOrNull()?.coerceIn(512, 8192) ?: config.maxMemoryMb))
+                    msg = "已保存，下次启动生效"
+                }.onFailure { msg = "保存失败：${it.message}" }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Wood),
+        ) { Text("保存配置") }
+        if (msg.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(msg, fontSize = 11.sp, color = WoodSoft)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PluginTab(inst: ServerInstance?) {
+    if (inst == null) return
+    var plugins by remember(inst.config.id) { mutableStateOf(inst.plugins.list()) }
+    var msg by remember { mutableStateOf("") }
+    fun refresh() { plugins = inst.plugins.list() }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Text(
+            "把插件 jar 放进 ${inst.instanceDir}/plugins，或用启动器的导入入口",
+            fontSize = 10.sp,
+            color = WoodSoft,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = { refresh(); msg = "已刷新" },
+                colors = ButtonDefaults.buttonColors(containerColor = Wood),
+                modifier = Modifier.height(34.dp),
+            ) { Text("刷新", fontSize = 12.sp) }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            items(plugins, key = { it.fileName }) { p ->
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        .border(1.dp, WoodSoft.copy(alpha = 0.5f), RoundedCornerShape(0.dp))
+                        .padding(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (p.enabled) "启用" else "禁用",
+                            fontSize = 9.sp,
+                            color = Color.White,
+                            modifier = Modifier.background(if (p.enabled) Grass else WoodSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(p.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink)
+                        Spacer(Modifier.width(6.dp))
+                        Text(p.version, fontSize = 11.sp, color = WoodSoft)
+                    }
+                    if (p.description != null) {
+                        Text(p.description!!, fontSize = 10.sp, color = WoodSoft)
+                    }
+                    if (p.loadError != null) {
+                        Text(p.loadError!!, fontSize = 10.sp, color = Rust)
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                if (p.enabled) "禁用" else "启用",
+                                fontSize = 11.sp,
+                                color = Wood,
+                                modifier = Modifier.clickable {
+                                    runCatching { inst.plugins.setEnabled(p.fileName, !p.enabled) }
+                                        .onFailure { msg = "操作失败：${it.message}" }
+                                    refresh()
+                                },
+                            )
+                            Text(
+                                "删除",
+                                fontSize = 11.sp,
+                                color = Rust,
+                                modifier = Modifier.clickable {
+                                    runCatching { inst.plugins.remove(p.fileName) }
+                                    refresh()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (plugins.isEmpty()) {
+                item { Text("还没有插件", fontSize = 12.sp, color = WoodSoft) }
+            }
+        }
+        if (msg.isNotBlank()) Text(msg, fontSize = 11.sp, color = WoodSoft)
+    }
+}
+
+@Composable
+private fun BackupTab(
+    server: TorchServer,
+    config: InstanceConfig,
+    inst: ServerInstance?,
+    scope: CoroutineScope,
+) {
+    var backups by remember(config.id) { mutableStateOf(server.backups.list(config.id)) }
+    var msg by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    if (inst == null) return@Button
+                    busy = true
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { server.backups.create(inst) }
+                            .onSuccess { msg = "已备份 ${it.sizeBytes / 1024 / 1024} MB" }
+                            .onFailure { msg = "备份失败：${it.message}" }
+                        withContext(Dispatchers.Main) {
+                            backups = server.backups.list(config.id)
+                            busy = false
+                        }
+                    }
+                },
+                enabled = !busy,
+                colors = ButtonDefaults.buttonColors(containerColor = Grass),
+                modifier = Modifier.height(34.dp),
+            ) { Text("立即备份", fontSize = 12.sp) }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            items(backups, key = { it.id }) { b ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        .border(1.dp, WoodSoft.copy(alpha = 0.5f), RoundedCornerShape(0.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA)
+                                .format(java.util.Date(b.createdAt)),
+                            fontSize = 12.sp,
+                            color = Ink,
+                        )
+                        Text("${b.sizeBytes / 1024 / 1024} MB", fontSize = 10.sp, color = WoodSoft)
+                    }
+                    Text(
+                        "恢复",
+                        fontSize = 11.sp,
+                        color = Wood,
+                        modifier = Modifier.clickable {
+                            if (inst == null) return@clickable
+                            busy = true
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { server.backups.restore(b, inst) }
+                                    .onSuccess { msg = "已恢复，重启后生效" }
+                                    .onFailure { msg = "恢复失败：${it.message}" }
+                                withContext(Dispatchers.Main) { busy = false }
+                            }
+                        }.padding(6.dp),
+                    )
+                    Text(
+                        "删除",
+                        fontSize = 11.sp,
+                        color = Rust,
+                        modifier = Modifier.clickable {
+                            runCatching { server.backups.delete(b) }
+                            backups = server.backups.list(config.id)
+                        }.padding(6.dp),
+                    )
+                }
+            }
+            if (backups.isEmpty()) item { Text("还没有备份", fontSize = 12.sp, color = WoodSoft) }
+        }
+        if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Grass)
+        if (msg.isNotBlank()) Text(msg, fontSize = 11.sp, color = WoodSoft)
+    }
+}
+
+@Composable
+private fun PlayerTab(server: TorchServer, config: InstanceConfig, scope: CoroutineScope) {
+    var uuid by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var whiteList by remember { mutableStateOf(listOf<PlayerManager.Player>()) }
+    var ops by remember { mutableStateOf(listOf<PlayerManager.Player>()) }
+    var msg by remember { mutableStateOf("") }
+
+    fun refresh() {
+        val pm = server.players(config.id)
+        whiteList = pm.whiteList()
+        ops = pm.ops()
+    }
+    LaunchedEffect(config.id) { refresh() }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Text("添加玩家（需要玩家 UUID，可用在线工具查）", fontSize = 10.sp, color = WoodSoft)
+        Field("玩家名", name) { name = it }
+        Field("UUID", uuid) { uuid = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = {
+                    runCatching { server.players(config.id).addWhitelist(uuid.trim(), name.trim()) }
+                        .onSuccess { msg = "已加入白名单"; refresh() }
+                        .onFailure { msg = "失败：${it.message}" }
+                },
+                enabled = uuid.isNotBlank() && name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Grass),
+                modifier = Modifier.height(34.dp),
+            ) { Text("加白名单", fontSize = 12.sp) }
+            Button(
+                onClick = {
+                    runCatching { server.players(config.id).addOp(uuid.trim(), name.trim()) }
+                        .onSuccess { msg = "已设为 OP"; refresh() }
+                        .onFailure { msg = "失败：${it.message}" }
+                },
+                enabled = uuid.isNotBlank() && name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = Wood),
+                modifier = Modifier.height(34.dp),
+            ) { Text("设为 OP", fontSize = 12.sp) }
+        }
+        if (msg.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(msg, fontSize = 11.sp, color = WoodSoft)
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("白名单（${whiteList.size}）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+        whiteList.forEach { p ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(p.name, fontSize = 12.sp, color = Ink, modifier = Modifier.weight(1f))
+                Text(
+                    "移除",
+                    fontSize = 11.sp,
+                    color = Rust,
+                    modifier = Modifier.clickable {
+                        runCatching { server.players(config.id).removeWhitelist(p.uuid) }
+                        refresh()
+                    }.padding(4.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("OP（${ops.size}）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+        ops.forEach { p ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${p.name} · 等级 ${p.level ?: 4}", fontSize = 12.sp, color = Ink, modifier = Modifier.weight(1f))
+                Text(
+                    "移除",
+                    fontSize = 11.sp,
+                    color = Rust,
+                    modifier = Modifier.clickable {
+                        runCatching { server.players(config.id).removeOp(p.uuid) }
+                        refresh()
+                    }.padding(4.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+// ══════════════════════ 状态：性能曲线 ══════════════════════
+
+private const val SAMPLE_CAP = 60
+
+@Composable
+private fun StatusTab(snapshot: InstanceSnapshot?, config: InstanceConfig, state: InstanceState) {
+    val cpu = remember(config.id) { mutableStateListOf<Float>() }
+    val mem = remember(config.id) { mutableStateListOf<Float>() }
+    val online = remember(config.id) { mutableStateListOf<Float>() }
+    val tps = remember(config.id) { mutableStateListOf<Float>() }
+
+    LaunchedEffect(config.id, snapshot) {
+        val s = snapshot ?: return@LaunchedEffect
+        fun push(list: MutableList<Float>, v: Float) {
+            if (list.size >= SAMPLE_CAP) list.removeAt(0)
+            list.add(v)
+        }
+        push(cpu, s.cpuPercent.toFloat())
+        push(mem, s.memoryMb.toFloat())
+        push(online, s.onlinePlayers.toFloat())
+        push(tps, (s.tps ?: 0.0).toFloat())
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(state.label(), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = state.color())
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "${config.coreType.label} ${config.version} · 端口 ${config.port} · 上限 ${config.maxMemoryMb} MB",
+                fontSize = 11.sp,
+                color = WoodSoft,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+
+        // 进程信息
+        val pid = snapshot?.pid
+        val uptime = snapshot?.startedAt?.takeIf { it > 0 }?.let { (Platform.now() - it) / 1000 } ?: -1
+        Row(Modifier.fillMaxWidth()) {
+            Metric("进程", if (pid != null && pid > 0) pid.toString() else "—", Modifier.weight(1f))
+            Metric("运行时长", if (uptime >= 0) uptimeText(uptime) else "—", Modifier.weight(1f))
+            Metric("TPS", snapshot?.tps?.let { format1(it) } ?: "—", Modifier.weight(1f))
+            Metric("在线", "${snapshot?.onlinePlayers ?: 0} 人", Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(12.dp))
+
+        Spark("CPU", "%", cpu, 100f, Grass)
+        Spark("内存", " MB", mem, config.maxMemoryMb.toFloat().coerceAtLeast(512f), Color(0xFF8A6A3F))
+        Spark("在线人数", " 人", online, onlineCeiling(online), Wood)
+        Spark("TPS", "", tps, 20f, Color(0xFF4A6E8A))
+        Spacer(Modifier.height(10.dp))
+        Text("每 1.5 秒采一点，保留最近 60 点。", fontSize = 10.sp, color = WoodSoft)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier.padding(vertical = 4.dp)) {
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Ink)
+        Text(label, fontSize = 10.sp, color = WoodSoft)
+    }
+}
+
+/** 直角折线图：只画轴线、网格和折线，不用圆角卡片和渐变。 */
+@Composable
+private fun Spark(title: String, unit: String, values: List<Float>, ceiling: Float, color: Color) {
+    val last = values.lastOrNull()
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood, modifier = Modifier.weight(1f))
+            Text(
+                if (last == null) "—" else if (unit == "%") "${last.toInt()}%" else "${last.toInt()}$unit",
+                fontSize = 12.sp,
+                color = Ink,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Canvas(
+            Modifier.fillMaxWidth().height(64.dp)
+                .background(Color(0xFFFBF6EC), RoundedCornerShape(0.dp))
+                .border(1.dp, WoodSoft.copy(alpha = 0.35f), RoundedCornerShape(0.dp)),
+        ) {
+            val w = size.width
+            val h = size.height
+            val top = 4f
+            val bottom = h - 2f
+            // 四分之一网格
+            for (i in 1..3) {
+                val y = top + (bottom - top) * i / 4f
+                drawLine(WoodSoft.copy(alpha = 0.18f), Offset(0f, y), Offset(w, y), 1f)
+            }
+            if (values.size >= 2) {
+                val step = w / (SAMPLE_CAP - 1).toFloat()
+                val offset = SAMPLE_CAP - values.size
+                var prevX = 0f
+                var prevY = 0f
+                values.forEachIndexed { i, v ->
+                    val ratio = (v / ceiling).coerceIn(0f, 1f)
+                    val x = step * (offset + i)
+                    val y = bottom - (bottom - top) * ratio
+                    if (i > 0) drawLine(color, Offset(prevX, prevY), Offset(x, y), 2f)
+                    prevX = x
+                    prevY = y
+                }
+            }
+        }
+    }
+}
+
+/** 在线人数没有固定上限，按峰值向上取整到 10 的倍数，至少 20。 */
+private fun onlineCeiling(values: List<Float>): Float {
+    val peak = values.maxOrNull() ?: 0f
+    return ((peak / 10f).toInt() + 1).toFloat() * 10f
+}
+
+private fun uptimeText(seconds: Long): String {
+    val d = seconds / 86400
+    val hh = (seconds % 86400) / 3600
+    val mm = (seconds % 3600) / 60
+    return when {
+        d > 0 -> "${d}天${hh}时"
+        hh > 0 -> "${hh}时${mm}分"
+        else -> "${mm}分"
+    }
+}
+
+private fun format1(v: Double): String {
+    val scaled = (v * 10).toInt()
+    return "${scaled / 10}.${scaled % 10}"
+}
+
+// ══════════════════════ 任务：定时任务 ══════════════════════
+
+@Composable
+private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: CoroutineScope) {
+    var tasks by remember { mutableStateOf<List<ScheduledTask>>(emptyList()) }
+    var cron by remember { mutableStateOf("0 4 * * *") }
+    var action by remember { mutableStateOf<TaskAction>(TaskAction.Backup) }
+    var commandText by remember { mutableStateOf("say 服务器将在 5 分钟后重启") }
+    var message by remember { mutableStateOf("") }
+
+    fun refresh() {
+        tasks = runCatching { server.scheduler.list().filter { it.instanceId == config.id } }
+            .getOrDefault(emptyList())
+    }
+
+    LaunchedEffect(config.id) { refresh() }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Text("定时任务", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Text("cron 五段：分 时 日 月 周。例 0 4 * * * 每天 4 点。", fontSize = 10.sp, color = WoodSoft)
+        Spacer(Modifier.height(8.dp))
+
+        if (tasks.isEmpty()) {
+            Text("还没有任务。", fontSize = 12.sp, color = WoodSoft)
+        }
+        tasks.forEach { task ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(task.cron, fontSize = 14.sp, fontFamily = FontFamily.Monospace, color = Ink)
+                    Text(
+                        task.action.label() + if (task.enabled) "" else "（已停用）",
+                        fontSize = 11.sp,
+                        color = if (task.enabled) Grass else WoodSoft,
+                    )
+                }
+                MiniButton(if (task.enabled) "停用" else "启用") {
+                    scope.launch {
+                        runCatching { server.scheduler.setEnabled(task.id, !task.enabled) }
+                            .onFailure { message = it.message ?: "操作失败" }
+                        refresh()
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+                MiniButton("删除", danger = true) {
+                    scope.launch {
+                        runCatching { server.scheduler.remove(task.id) }
+                            .onFailure { message = it.message ?: "删除失败" }
+                        refresh()
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
+        Spacer(Modifier.height(12.dp))
+
+        Text("新建任务", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Field("cron（分 时 日 月 周）", cron) { cron = it }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth()) {
+            listOf(
+                TaskAction.Backup to "备份",
+                TaskAction.Restart to "重启",
+                TaskAction.Stop to "停止",
+                TaskAction.Command("") to "指令",
+            ).forEach { (candidate, label) ->
+                val selected = when (candidate) {
+                    is TaskAction.Command -> action is TaskAction.Command
+                    else -> action == candidate
+                }
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        action = if (candidate is TaskAction.Command) TaskAction.Command(commandText) else candidate
+                    },
+                    label = { Text(label, fontSize = 11.sp) },
+                    modifier = Modifier.padding(end = 4.dp),
+                    shape = RoundedCornerShape(0.dp),
+                )
+            }
+        }
+        if (action is TaskAction.Command) {
+            Field("要执行的指令（不带斜杠）", commandText) {
+                commandText = it
+                action = TaskAction.Command(it)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                scope.launch {
+                    message = ""
+                    val finalAction = if (action is TaskAction.Command) TaskAction.Command(commandText) else action
+                    val task = ScheduledTask(
+                        id = "task-${Platform.now()}",
+                        instanceId = config.id,
+                        cron = cron.trim(),
+                        action = finalAction,
+                    )
+                    runCatching { server.scheduler.add(task) }
+                        .onFailure { message = it.message ?: "添加失败" }
+                    refresh()
+                }
+            },
+            shape = RoundedCornerShape(0.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Grass),
+        ) { Text("添加任务", fontSize = 12.sp) }
+        if (message.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(message, fontSize = 11.sp, color = Rust)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+private fun TaskAction.label(): String = when (this) {
+    TaskAction.Restart -> "重启服务器"
+    TaskAction.Stop -> "停止服务器"
+    TaskAction.Backup -> "创建备份"
+    is TaskAction.Command -> "执行指令：$command"
+}
+
+// ══════════════════════ 文件：实例目录浏览 ══════════════════════
+
+private const val TEXT_PREVIEW_CAP = 256 * 1024
+
+@Composable
+private fun FileTab(inst: ServerInstance?) {
+    val root = inst?.instanceDir ?: return
+    var dir by remember(inst.config.id) { mutableStateOf(root) }
+    var entries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var editing by remember { mutableStateOf<File?>(null) }
+    var content by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf("") }
+
+    fun refresh() {
+        entries = File(dir).listFiles()
+            ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+            ?: emptyList()
+    }
+
+    LaunchedEffect(dir) { refresh() }
+
+    val editingFile = editing
+    if (editingFile != null) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                MiniButton("← 返回") { editing = null }
+                Spacer(Modifier.width(8.dp))
+                Text(editingFile.name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood, modifier = Modifier.weight(1f))
+                MiniButton("保存") {
+                    val bytes = content.toByteArray()
+                    if (bytes.size > TEXT_PREVIEW_CAP) {
+                        message = "文件超过 256 KB，拒绝在手机上编辑"
+                    } else {
+                        runCatching { editingFile.writeText(content) }
+                            .onSuccess { message = "已保存"; refresh() }
+                            .onFailure { message = it.message ?: "保存失败" }
+                    }
+                }
+            }
+            if (message.isNotEmpty()) Text(message, fontSize = 11.sp, color = WoodSoft)
+            OutlinedTextField(
+                value = content,
+                onValueChange = { content = it },
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+            )
+        }
+        return
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                dir.removePrefix(root).ifEmpty { "/" },
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = WoodSoft,
+                modifier = Modifier.weight(1f),
+            )
+            MiniButton("刷新") { refresh() }
+        }
+        if (message.isNotEmpty()) {
+            Text(message, fontSize = 11.sp, color = Rust, modifier = Modifier.padding(horizontal = 12.dp))
+        }
+        LazyColumn(Modifier.fillMaxSize()) {
+            if (dir != root) {
+                item {
+                    FileRow(name = "..", detail = "上级目录", isDir = true, onOpen = {
+                        dir = File(dir).parentFile?.absolutePath ?: root
+                    }, onDelete = null)
+                }
+            }
+            items(entries, key = { it.absolutePath }) { f ->
+                FileRow(
+                    name = if (f.isDirectory) "${f.name}/" else f.name,
+                    detail = if (f.isDirectory) "目录" else humanSize(f.length()),
+                    isDir = f.isDirectory,
+                    onOpen = {
+                        if (f.isDirectory) {
+                            dir = f.absolutePath
+                        } else if (f.length() > TEXT_PREVIEW_CAP) {
+                            message = "文件超过 256 KB，不在手机上打开"
+                        } else {
+                            runCatching { f.readText() }
+                                .onSuccess { content = it; editing = f; message = "" }
+                                .onFailure { message = "不是文本文件或读不出来" }
+                        }
+                    },
+                    onDelete = {
+                        runCatching {
+                            if (f.isDirectory) f.deleteRecursively() else f.delete()
+                        }.onFailure { message = it.message ?: "删除失败" }
+                        refresh()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileRow(
+    name: String,
+    detail: String,
+    isDir: Boolean,
+    onOpen: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onOpen() }.padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(if (isDir) "▣" else "▢", fontSize = 13.sp, color = if (isDir) Wood else WoodSoft)
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, fontSize = 13.sp, color = Ink, maxLines = 1)
+            Text(detail, fontSize = 10.sp, color = WoodSoft)
+        }
+        if (onDelete != null) MiniButton("删除", danger = true) { onDelete() }
+    }
+}
+
+@Composable
+private fun MiniButton(text: String, danger: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier.border(1.dp, if (danger) Rust else WoodSoft, RoundedCornerShape(0.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(text, fontSize = 11.sp, color = if (danger) Rust else Wood)
+    }
+}
+
+private fun humanSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "${bytes / (1024L * 1024 * 1024)} GB"
+    bytes >= 1024L * 1024 -> "${bytes / (1024L * 1024)} MB"
+    bytes >= 1024L -> "${bytes / 1024} KB"
+    else -> "$bytes B"
+}
+
+// ══════════════════════ 小组件 ══════════════════════
+
+@Composable
+private fun Bar(title: String, onBack: () -> Unit, trailing: @Composable (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "←",
+            fontSize = 20.sp,
+            color = Wood,
+            modifier = Modifier.clickable { onBack() }.padding(horizontal = 8.dp),
+        )
+        Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Wood, modifier = Modifier.weight(1f))
+        trailing?.invoke()
+    }
+}
+
+@Composable
+private fun Field(label: String, value: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label, fontSize = 11.sp) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    )
+}
+
+private fun InstanceState.label(): String = when (this) {
+    InstanceState.STOPPED -> "已停止"
+    InstanceState.STARTING -> "启动中"
+    InstanceState.RUNNING -> "运行中"
+    InstanceState.STOPPING -> "停止中"
+    InstanceState.CRASHED -> "已崩溃"
+}
+
+private fun InstanceState.color(): Color = when (this) {
+    InstanceState.STOPPED -> WoodSoft
+    InstanceState.STARTING -> Color(0xFFB4763B)
+    InstanceState.RUNNING -> Grass
+    InstanceState.STOPPING -> Color(0xFFB4763B)
+    InstanceState.CRASHED -> Rust
+}
