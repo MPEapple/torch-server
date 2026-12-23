@@ -81,9 +81,14 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
     var creating by remember { mutableStateOf(false) }
     var batchMessage by remember { mutableStateOf("") }
 
+    // 后台调度与监控：与开服页共用同一个 TorchServer，重复调用是幂等的
+    LaunchedEffect(Unit) { runCatching { server.startBackground() } }
+
     // 秒级刷新：状态、CPU、内存、在线人数
     LaunchedEffect(Unit) {
         while (true) {
+            // 新装/新识别的实例不在 startBackground 的初始名单里，这里补绑一次
+            configs.forEach { cfg -> server.registry.find(cfg.id)?.let { server.monitor.observe(it) } }
             configs = server.registry.configs.value
             snapshots = runCatching { server.registry.snapshots().associateBy { it.config.id } }
                 .getOrDefault(emptyMap())
@@ -609,7 +614,20 @@ private fun ConsoleTab(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            listOf("list", "tps", "save-all", "say 你好").forEach { quick ->
+                SmallAction(quick, enabled = state == InstanceState.RUNNING) {
+                    scope.launch {
+                        reply = quick + " → 已发送"
+                        runCatching { inst?.command(quick) }
+                            .onFailure { reply = "失败：${it.message}" }
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = input,
@@ -650,18 +668,31 @@ private fun ConfigTab(
 ) {
     if (inst == null) return
     var props by remember(inst.config.id) { mutableStateOf(inst.properties.readAll()) }
-    var memory by remember(inst.config.id) { mutableStateOf(config.maxMemoryMb.toString()) }
     var eula by remember(inst.config.id) { mutableStateOf(inst.properties.eulaAccepted()) }
     var msg by remember { mutableStateOf("") }
 
+    // 运行参数（存在 instances.json 里，不写 server.properties）
+    var maxMemory by remember(inst.config.id) { mutableStateOf(config.maxMemoryMb.toString()) }
+    var minMemory by remember(inst.config.id) { mutableStateOf(config.minMemoryMb.toString()) }
+    var autoRestart by remember(inst.config.id, config.autoRestart) { mutableStateOf(config.autoRestart) }
+    var autoStart by remember(inst.config.id, config.autoStart) { mutableStateOf(config.autoStart) }
+    var restartDelay by remember(inst.config.id) { mutableStateOf(config.restartDelaySeconds.toString()) }
+    var jvmArgs by remember(inst.config.id) { mutableStateOf(config.extraJvmArgs) }
+    var serverArgs by remember(inst.config.id) { mutableStateOf(config.extraServerArgs) }
+    var javaPathText by remember(inst.config.id) { mutableStateOf(config.javaPath.orEmpty()) }
+
     fun put(key: String, value: String) { props = props.toMutableMap().also { it[key] = value } }
+    fun flag(key: String) = props[key] == "true"
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Text("世界", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
         Field("MOTD", props["motd"].orEmpty()) { put("motd", it) }
         Field("端口", props["server-port"] ?: "25565") { put("server-port", it) }
         Field("最大人数", props["max-players"] ?: "20") { put("max-players", it) }
         Field("视距", props["view-distance"] ?: "10") { put("view-distance", it) }
         Field("模拟距离", props["simulation-distance"] ?: "10") { put("simulation-distance", it) }
+        Field("出生保护半径", props["spawn-protection"] ?: "16") { put("spawn-protection", it) }
+
         Text("难度", fontSize = 12.sp, color = Wood)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("peaceful", "easy", "normal", "hard").forEach { d ->
@@ -669,39 +700,77 @@ private fun ConfigTab(
                     selected = props["difficulty"] == d,
                     onClick = { put("difficulty", d) },
                     label = { Text(d, fontSize = 10.sp) },
+                    shape = RoundedCornerShape(0.dp),
                 )
             }
         }
+        Text("游戏模式", fontSize = 12.sp, color = Wood)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("survival", "creative", "adventure").forEach { mode ->
+                FilterChip(
+                    selected = props["gamemode"] == mode,
+                    onClick = { put("gamemode", mode) },
+                    label = { Text(mode, fontSize = 10.sp) },
+                    shape = RoundedCornerShape(0.dp),
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf(
+                "PVP" to "pvp",
+                "白名单" to "white-list",
+                "正版验证" to "online-mode",
+                "允许飞行" to "allow-flight",
+                "生成怪物" to "spawn-monsters",
+                "生成动物" to "spawn-animals",
+            ).forEach { (label, key) ->
+                FilterChip(
+                    selected = flag(key),
+                    onClick = { put(key, if (flag(key)) "false" else "true") },
+                    label = { Text(label, fontSize = 10.sp) },
+                    shape = RoundedCornerShape(0.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
+        Spacer(Modifier.height(10.dp))
+        Text("运行", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Field("最大内存 MB", maxMemory) { maxMemory = it.filter { c -> c.isDigit() } }
+        Field("最小内存 MB", minMemory) { minMemory = it.filter { c -> c.isDigit() } }
+        Field("重启延迟秒", restartDelay) { restartDelay = it.filter { c -> c.isDigit() } }
+        Field("额外 JVM 参数（空格分隔）", jvmArgs) { jvmArgs = it }
+        Field("额外服务端参数", serverArgs) { serverArgs = it }
+        Field("java 可执行文件路径（留空用宿主的）", javaPathText) { javaPathText = it }
         Row(verticalAlignment = Alignment.CenterVertically) {
             FilterChip(
-                selected = props["pvp"] == "true",
-                onClick = { put("pvp", if (props["pvp"] == "true") "false" else "true") },
-                label = { Text("PVP", fontSize = 11.sp) },
+                selected = autoRestart,
+                onClick = { autoRestart = !autoRestart },
+                label = { Text("崩溃自动重启", fontSize = 10.sp) },
+                shape = RoundedCornerShape(0.dp),
             )
             Spacer(Modifier.width(6.dp))
             FilterChip(
-                selected = props["white-list"] == "true",
-                onClick = { put("white-list", if (props["white-list"] == "true") "false" else "true") },
-                label = { Text("白名单", fontSize = 11.sp) },
+                selected = autoStart,
+                onClick = { autoStart = !autoStart },
+                label = { Text("进服务自动开服", fontSize = 10.sp) },
+                shape = RoundedCornerShape(0.dp),
             )
             Spacer(Modifier.width(6.dp))
             FilterChip(
-                selected = props["online-mode"] == "true",
-                onClick = { put("online-mode", if (props["online-mode"] == "true") "false" else "true") },
-                label = { Text("正版验证", fontSize = 11.sp) },
+                selected = eula,
+                onClick = {
+                    eula = !eula
+                    if (eula) inst.properties.acceptEula()
+                    msg = if (eula) "已同意 EULA" else "已撤回同意"
+                },
+                label = { Text("同意 EULA", fontSize = 10.sp) },
+                shape = RoundedCornerShape(0.dp),
             )
         }
-        Spacer(Modifier.height(8.dp))
-        Field("分配内存 MB", memory) { memory = it }
-        FilterChip(
-            selected = eula,
-            onClick = {
-                eula = !eula
-                if (eula) inst.properties.acceptEula()
-                msg = if (eula) "已同意 EULA" else "已撤回同意"
-            },
-            label = { Text("我已同意 Mojang EULA", fontSize = 11.sp) },
-        )
+
         Spacer(Modifier.height(12.dp))
         Button(
             onClick = {
@@ -712,14 +781,31 @@ private fun ConfigTab(
                             port = props["server-port"]?.toIntOrNull(),
                             maxPlayers = props["max-players"]?.toIntOrNull(),
                             onlineMode = props["online-mode"]?.toBooleanStrictOrNull(),
+                            allowFlight = props["allow-flight"]?.toBooleanStrictOrNull(),
                             difficulty = props["difficulty"],
+                            gameMode = props["gamemode"],
+                            spawnProtection = props["spawn-protection"]?.toIntOrNull(),
                             viewDistance = props["view-distance"]?.toIntOrNull(),
                             simulationDistance = props["simulation-distance"]?.toIntOrNull(),
                             pvp = props["pvp"]?.toBooleanStrictOrNull(),
                             whiteList = props["white-list"]?.toBooleanStrictOrNull(),
+                            spawnAnimals = props["spawn-animals"]?.toBooleanStrictOrNull(),
+                            spawnMonsters = props["spawn-monsters"]?.toBooleanStrictOrNull(),
                         ),
                     )
-                    onChange(config.copy(maxMemoryMb = memory.toIntOrNull()?.coerceIn(512, 8192) ?: config.maxMemoryMb))
+                    onChange(
+                        config.copy(
+                            maxMemoryMb = maxMemory.toIntOrNull()?.coerceIn(512, 8192) ?: config.maxMemoryMb,
+                            minMemoryMb = minMemory.toIntOrNull()?.coerceIn(128, 4096) ?: config.minMemoryMb,
+                            restartDelaySeconds = restartDelay.toIntOrNull()?.coerceIn(0, 300)
+                                ?: config.restartDelaySeconds,
+                            autoRestart = autoRestart,
+                            autoStart = autoStart,
+                            extraJvmArgs = jvmArgs.trim(),
+                            extraServerArgs = serverArgs.trim(),
+                            javaPath = javaPathText.trim().ifEmpty { null },
+                        ),
+                    )
                     msg = "已保存，下次启动生效"
                 }.onFailure { msg = "保存失败：${it.message}" }
             },

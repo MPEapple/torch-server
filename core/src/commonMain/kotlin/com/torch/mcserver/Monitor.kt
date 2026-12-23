@@ -20,6 +20,9 @@ class Monitor(
     val snapshots: Flow<List<InstanceSnapshot>> = _snapshots.asSharedFlow()
 
     private val metrics = linkedMapOf<String, LiveMetrics>()
+
+    /** 已经绑过控制台的实例，避免重复绑定导致同一行日志被解析多次。 */
+    private val observed = mutableSetOf<String>()
     private var job: Job? = null
 
     private class LiveMetrics {
@@ -29,6 +32,7 @@ class Monitor(
 
     /** 绑定实例的控制台，解析 TPS / 玩家数。 */
     fun observe(instance: ServerInstance) {
+        if (!observed.add(instance.config.id)) return
         val m = metrics.getOrPut(instance.config.id) { LiveMetrics() }
         scope.launch {
             instance.console.collect { line ->

@@ -13,10 +13,12 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class InstanceRegistry(
     private val scope: CoroutineScope,
+    /** 存储根目录。默认真实 dataRoot；测试可注入临时目录，避免读到别人留下的实例。 */
+    private val root: String = Platform.dataRoot,
     private val json: Json = Json { prettyPrint = true; ignoreUnknownKeys = true },
 ) {
-    private val configPath: String get() = "${Platform.dataRoot}/instances.json"
-    private val instancesDir: String get() = "${Platform.dataRoot}/instances"
+    private val configPath: String get() = "$root/instances.json"
+    private val instancesDir: String get() = "$root/instances"
 
     private val _configs = MutableStateFlow<List<InstanceConfig>>(emptyList())
     val configs: StateFlow<List<InstanceConfig>> = _configs.asStateFlow()
@@ -24,7 +26,7 @@ class InstanceRegistry(
     private val instances = linkedMapOf<String, ServerInstance>()
 
     init {
-        Platform.mkdirs(Platform.dataRoot)
+        Platform.mkdirs(root)
         Platform.mkdirs(instancesDir)
         load()
     }

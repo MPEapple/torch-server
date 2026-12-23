@@ -117,6 +117,8 @@ class HostViewModel(
         // 进入开服工具即识别已有实例；目录由 HostDataDir.resolve 保证存在。
         refreshExistingInstances()
         restoreCachedCores()
+        // 定时任务与 TPS/在线采集都在后台跑，以前只有 JVM 侧调过，安卓端等于没开。
+        runCatching { server.startBackground() }
     }
 
     /** 读上次探测成功的核心列表缓存：避免每次进入都要重新点探测。 */

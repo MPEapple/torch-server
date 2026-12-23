@@ -22,8 +22,10 @@ class TorchServer(
     val downloader: CoreDownloader = CoreDownloader(),
     /** 核心目录：三层选择（核心 → 版本 → 构建），三源兼容（FastMirror/BMCL/PaperMC）。 */
     val catalog: CoreCatalog = CoreCatalog(),
+    /** 实例注册表；默认落在 dataRoot，测试可注入隔离目录。 */
+    registry: InstanceRegistry = InstanceRegistry(scope),
 ) {
-    val registry = InstanceRegistry(scope)
+    val registry = registry
     val backups = BackupManager(registry)
     val scheduler = Scheduler(registry, backups, scope)
     val monitor = Monitor(registry, scope)
@@ -87,6 +89,8 @@ class TorchServer(
             }
             throw t
         }
+        // 新装的实例立刻绑上控制台，否则 TPS / 在线人数要等到下次 startBackground 才有数。
+        monitor.observe(instance)
         _events.emit(ServerEvent.InstanceInstalled(instance.config))
         return instance
     }
