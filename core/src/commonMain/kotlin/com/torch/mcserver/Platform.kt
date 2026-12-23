@@ -28,6 +28,9 @@ expect object Platform {
     /** 写文本（覆盖）。 */
     fun writeText(path: String, text: String)
 
+    /** 追加文本（不存在则创建，父目录自动建）。控制台落盘用，不能整文件重写。 */
+    fun appendText(path: String, text: String)
+
     /** 读文本；不存在抛 IO 异常。 */
     fun readText(path: String): String
 
@@ -113,6 +116,7 @@ expect class ProcessHandle {
 
 /** UTC 日历字段。 */
 data class TimeFields(
+    val year: Int,
     val minute: Int,
     val hour: Int,
     val dayOfMonth: Int,

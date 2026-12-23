@@ -45,6 +45,9 @@ class ServerInstance(
     /** 实例 plugins 目录的管理器：列插件、装插件、启用禁用、删除。 */
     val plugins = PluginManager(instanceDir)
 
+    /** 控制台日志：按天落盘到 实例目录/logs/console-yyyy-MM-dd.log。 */
+    val logs = LogArchive("$instanceDir/logs")
+
     /** 启动实例。重复启动会抛 ILLEGAL_STATE。 */
     fun start() {
         when (_state.value) {
@@ -57,6 +60,8 @@ class ServerInstance(
         if (!properties.eulaAccepted()) {
             throw ServerException(ErrorCode.ILLEGAL_STATE, "必须先同意 EULA 才能启动: ${config.id}")
         }
+        // 每次启动顺带清过期的控制台日志，避免长期占存储。
+        try { logs.prune() } catch (_: Exception) { /* 清理失败不影响启动 */ }
         val jar = "${instanceDir}/${coreJarName(config.id)}"
         if (!Platform.exists(jar)) {
             throw ServerException(ErrorCode.NOT_FOUND, "服务端核心不存在: $jar")
@@ -211,7 +216,14 @@ class ServerInstance(
     )
 
     private fun emitLine(text: String, level: LogLevel = parseLevel(text)) {
-        _console.tryEmit(ConsoleLine(config.id, Platform.now(), level, text))
+        val line = ConsoleLine(config.id, Platform.now(), level, text)
+        _console.tryEmit(line)
+        // 落盘失败不能影响开服本身，但也不能静默到底：写失败时补一行到控制台提示。
+        try {
+            logs.append(line)
+        } catch (e: Exception) {
+            _console.tryEmit(ConsoleLine(config.id, Platform.now(), LogLevel.WARN, "控制台日志落盘失败: ${e.message}"))
+        }
     }
 
     private fun parseLevel(text: String): LogLevel = when {

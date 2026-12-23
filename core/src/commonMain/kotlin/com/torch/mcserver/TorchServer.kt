@@ -160,6 +160,29 @@ class TorchServer(
         monitor.stop()
     }
 
+    /**
+     * 一键启动全部实例。单个实例失败不影响其它实例，失败原因逐条回传。
+     * 未同意 EULA / 缺 java 的实例会以 ok=false 返回，不会中断整批。
+     */
+    fun startAll(): List<BatchResult> = registry.all().map { instance ->
+        try {
+            instance.start()
+            BatchResult(instance.config.id, instance.config.name, true)
+        } catch (e: Exception) {
+            BatchResult(instance.config.id, instance.config.name, false, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** 一键停止全部实例（优雅 stop，超时由实例自己强杀）。 */
+    fun stopAll(): List<BatchResult> = registry.all().map { instance ->
+        try {
+            instance.stop()
+            BatchResult(instance.config.id, instance.config.name, true)
+        } catch (e: Exception) {
+            BatchResult(instance.config.id, instance.config.name, false, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
     /** 玩家管理入口。 */
     fun players(instanceId: String): PlayerManager =
         PlayerManager(registry.get(instanceId).instanceDir)

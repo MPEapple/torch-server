@@ -79,6 +79,7 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
     var snapshots by remember { mutableStateOf<Map<String, InstanceSnapshot>>(emptyMap()) }
     var detailId by remember { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var batchMessage by remember { mutableStateOf("") }
 
     // 秒级刷新：状态、CPU、内存、在线人数
     LaunchedEffect(Unit) {
@@ -114,6 +115,19 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
             onStop = { cfg -> scope.launch { runCatching { server.registry.get(cfg.id).stop() } } },
             onDelete = { cfg ->
                 scope.launch { runCatching { server.registry.remove(cfg.id, deleteFiles = true) } }
+            },
+            batchMessage = batchMessage,
+            onStartAll = {
+                scope.launch {
+                    val results = withContext(Dispatchers.IO) { server.startAll() }
+                    batchMessage = summarize("启动", results)
+                }
+            },
+            onStopAll = {
+                scope.launch {
+                    val results = withContext(Dispatchers.IO) { server.stopAll() }
+                    batchMessage = summarize("停止", results)
+                }
             },
         )
     } else {
@@ -153,6 +167,9 @@ private fun InstanceList(
     onStart: (InstanceConfig) -> Unit,
     onStop: (InstanceConfig) -> Unit,
     onDelete: (InstanceConfig) -> Unit,
+    onStartAll: () -> Unit = {},
+    onStopAll: () -> Unit = {},
+    batchMessage: String = "",
 ) {
     Column(Modifier.fillMaxSize().background(Paper)) {
         Bar(title = "手机开服", onBack = onBack) {
@@ -162,6 +179,26 @@ private fun InstanceList(
                 fontWeight = FontWeight.SemiBold,
                 color = Wood,
                 modifier = Modifier.clickable { onCreate() }.padding(8.dp),
+            )
+        }
+        // 批量操作只处理"能动的"：运行中的不重复启动，停着的不重复停
+        val running = configs.count { snapshots[it.id]?.state == InstanceState.RUNNING }
+        val idle = configs.size - running
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("共 ${configs.size} 个 · 运行 $running · 停止 $idle", fontSize = 11.sp, color = WoodSoft, modifier = Modifier.weight(1f))
+            SmallAction("全部启动", enabled = idle > 0) { onStartAll() }
+            Spacer(Modifier.width(6.dp))
+            SmallAction("全部停止", enabled = running > 0, danger = true) { onStopAll() }
+        }
+        if (batchMessage.isNotBlank()) {
+            Text(
+                batchMessage,
+                fontSize = 10.sp,
+                color = WoodSoft,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
             )
         }
         if (configs.isEmpty()) {
@@ -445,22 +482,34 @@ private fun ConsoleTab(
     onStop: () -> Unit,
     onKill: () -> Unit,
 ) {
-    var lines by remember(inst?.config?.id) { mutableStateOf<List<String>>(emptyList()) }
+    var lines by remember(inst?.config?.id) { mutableStateOf<List<ConsoleLine>>(emptyList()) }
     var input by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf("") }
+    var level by remember { mutableStateOf<LogLevel?>(null) }
+    var keyword by remember { mutableStateOf("") }
+    var diskNotice by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
     LaunchedEffect(inst?.config?.id) {
         inst?.console?.collect { line ->
-            lines = (lines + line.text).takeLast(CONSOLE_CAP)
+            lines = (lines + line).takeLast(CONSOLE_CAP)
         }
     }
-    LaunchedEffect(lines.size) {
-        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+
+    // 过滤只影响屏幕，不丢盘上的全量日志
+    val shown = remember(lines, level, keyword) {
+        val key = keyword.trim()
+        lines.filter { line ->
+            (level == null || line.level == level) &&
+                (key.isEmpty() || line.text.contains(key, ignoreCase = true))
+        }
+    }
+    LaunchedEffect(shown.size) {
+        if (shown.isNotEmpty()) listState.animateScrollToItem(shown.lastIndex)
     }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             val busy = state == InstanceState.STARTING || state == InstanceState.STOPPING
             Button(
                 onClick = { if (state == InstanceState.RUNNING) onStop() else onStart() },
@@ -479,26 +528,84 @@ private fun ConsoleTab(
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            listOf(null to "全部", LogLevel.INFO to "信息", LogLevel.WARN to "警告", LogLevel.ERROR to "错误")
+                .forEach { (candidate, label) ->
+                    FilterChip(
+                        selected = level == candidate,
+                        onClick = { level = candidate },
+                        label = { Text(label, fontSize = 10.sp) },
+                        shape = RoundedCornerShape(0.dp),
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                }
+            Text(
+                "读盘",
+                fontSize = 11.sp,
+                color = Wood,
+                modifier = Modifier.clickable {
+                    val archive = inst?.logs
+                    if (archive == null) {
+                        diskNotice = "实例未就绪"
+                        return@clickable
+                    }
+                    val file = archive.currentFile()
+                    val tail = runCatching { archive.tail(file, 200) }.getOrDefault(emptyList())
+                    diskNotice = if (tail.isEmpty()) {
+                        "今天还没有日志文件：${file.substringAfterLast('/')}"
+                    } else {
+                        lines = tail.map {
+                            val lv = when {
+                                it.startsWith("[ERROR]") -> LogLevel.ERROR
+                                it.startsWith("[WARN]") -> LogLevel.WARN
+                                it.startsWith("[DEBUG]") -> LogLevel.DEBUG
+                                else -> LogLevel.INFO
+                            }
+                            ConsoleLine(inst.config.id, 0L, lv, it.substringAfter("] ").trim())
+                        }
+                        "已载入今天落盘的 ${tail.size} 行"
+                    }
+                }.padding(6.dp),
+            )
+        }
+        OutlinedTextField(
+            value = keyword,
+            onValueChange = { keyword = it },
+            label = { Text("过滤关键词（不区分大小写）", fontSize = 11.sp) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        )
+        if (diskNotice.isNotBlank()) {
+            Text(diskNotice, fontSize = 10.sp, color = WoodSoft, fontFamily = FontFamily.Monospace)
+        }
+        Spacer(Modifier.height(6.dp))
         Box(
             Modifier.fillMaxWidth().weight(1f)
                 .border(1.dp, WoodSoft, RoundedCornerShape(0.dp)).background(Color.White),
         ) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(6.dp)) {
-                items(lines) { line ->
+                items(shown) { line ->
                     Text(
-                        line,
+                        line.text,
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = when {
-                            line.contains("ERROR") || line.contains("Exception") -> Rust
-                            line.contains("WARN") -> Color(0xFFB4763B)
-                            else -> Ink
+                        color = when (line.level) {
+                            LogLevel.ERROR -> Rust
+                            LogLevel.WARN -> Color(0xFFB4763B)
+                            LogLevel.DEBUG -> WoodSoft
+                            LogLevel.INFO -> Ink
                         },
                     )
                 }
-                if (lines.isEmpty()) {
-                    item { Text("启动后日志会在这里滚动", fontSize = 10.sp, color = WoodSoft) }
+                if (shown.isEmpty()) {
+                    item {
+                        Text(
+                            if (lines.isEmpty()) "启动后日志会在这里滚动" else "没有匹配的行（共 ${lines.size} 行）",
+                            fontSize = 10.sp,
+                            color = WoodSoft,
+                        )
+                    }
                 }
             }
         }
@@ -519,7 +626,7 @@ private fun ConsoleTab(
                     if (c.isEmpty()) return@Button
                     input = ""
                     scope.launch {
-                        reply = runCatching { c + " → 已发送" }.getOrElse { "失败：${it.message}" }
+                        reply = c + " → 已发送"
                         runCatching { inst?.command(c) }
                             .onFailure { reply = "失败：${it.message}" }
                     }
@@ -717,6 +824,9 @@ private fun BackupTab(
     var backups by remember(config.id) { mutableStateOf(server.backups.list(config.id)) }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var policy by remember { mutableStateOf(server.backups.policy()) }
+    var keepText by remember { mutableStateOf(server.backups.policy().keepPerInstance.toString()) }
+    var showPolicy by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -726,7 +836,12 @@ private fun BackupTab(
                     busy = true
                     scope.launch(Dispatchers.IO) {
                         runCatching { server.backups.create(inst) }
-                            .onSuccess { msg = "已备份 ${it.sizeBytes / 1024 / 1024} MB" }
+                            .onSuccess {
+                                val before = backups.size
+                                val after = server.backups.list(config.id).size
+                                msg = "已备份 ${it.sizeBytes / 1024 / 1024} MB" +
+                                    if (after <= before) "，顺手清了 ${before + 1 - after} 份旧的" else ""
+                            }
                             .onFailure { msg = "备份失败：${it.message}" }
                         withContext(Dispatchers.Main) {
                             backups = server.backups.list(config.id)
@@ -738,6 +853,79 @@ private fun BackupTab(
                 colors = ButtonDefaults.buttonColors(containerColor = Grass),
                 modifier = Modifier.height(34.dp),
             ) { Text("立即备份", fontSize = 12.sp) }
+            Text(
+                "保留 ${policy.keepPerInstance} 份" + if (policy.autoPrune) "（自动清旧）" else "（不自动清）",
+                fontSize = 11.sp,
+                color = WoodSoft,
+                modifier = Modifier.clickable { showPolicy = !showPolicy }.padding(6.dp),
+            )
+        }
+        if (showPolicy) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                    .border(1.dp, WoodSoft.copy(alpha = 0.5f), RoundedCornerShape(0.dp))
+                    .padding(10.dp),
+            ) {
+                Text("备份保留策略", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood)
+                Text(
+                    "每次新建备份后按这个份数删最旧的；份数按实例单独算。",
+                    fontSize = 10.sp,
+                    color = WoodSoft,
+                )
+                Spacer(Modifier.height(6.dp))
+                Field("每个实例保留几份", keepText) { keepText = it.filter { c -> c.isDigit() } }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(18.dp)
+                            .background(
+                                if (policy.autoPrune) Grass else Color.Transparent,
+                                RoundedCornerShape(0.dp),
+                            )
+                            .border(1.dp, Wood, RoundedCornerShape(0.dp))
+                            .clickable { policy = policy.copy(autoPrune = !policy.autoPrune) },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("新建备份时自动清理", fontSize = 11.sp, color = Ink)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            val keep = keepText.toIntOrNull()
+                            if (keep == null || keep < 1) {
+                                msg = "份数必须是 1 以上的整数"
+                                return@Button
+                            }
+                            runCatching { server.backups.savePolicy(policy.copy(keepPerInstance = keep)) }
+                                .onSuccess {
+                                    policy = server.backups.policy()
+                                    msg = "已保存：每个实例保留 ${policy.keepPerInstance} 份"
+                                }
+                                .onFailure { msg = "保存失败：${it.message}" }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Grass),
+                        modifier = Modifier.height(32.dp),
+                    ) { Text("保存策略", fontSize = 11.sp) }
+                    Text(
+                        "按策略清一次",
+                        fontSize = 11.sp,
+                        color = Rust,
+                        modifier = Modifier.clickable {
+                            scope.launch(Dispatchers.IO) {
+                                val removed = runCatching { server.backups.prune(config.id) }
+                                    .getOrElse {
+                                        withContext(Dispatchers.Main) { msg = "清理失败：${it.message}" }
+                                        return@launch
+                                    }
+                                withContext(Dispatchers.Main) {
+                                    backups = server.backups.list(config.id)
+                                    msg = if (removed.isEmpty()) "没有需要清理的备份" else "已清理 ${removed.size} 份旧备份"
+                                }
+                            }
+                        }.padding(vertical = 8.dp),
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
@@ -1066,6 +1254,22 @@ private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: Coroutin
         Spacer(Modifier.height(12.dp))
 
         Text("新建任务", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
+        // 常用节奏直接点，省得手写 cron（仍然可以自己改）
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            listOf(
+                Triple("每天 4 点备份", "0 4 * * *", TaskAction.Backup),
+                Triple("每 6 小时备份", "0 */6 * * *", TaskAction.Backup),
+                Triple("每天 5 点重启", "0 5 * * *", TaskAction.Restart),
+            ).forEach { (label, preset, presetAction) ->
+                FilterChip(
+                    selected = cron == preset && action == presetAction,
+                    onClick = { cron = preset; action = presetAction },
+                    label = { Text(label, fontSize = 10.sp) },
+                    shape = RoundedCornerShape(0.dp),
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+        }
         Field("cron（分 时 日 月 周）", cron) { cron = it }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth()) {
@@ -1269,6 +1473,12 @@ private fun FileTab(inst: ServerInstance?) {
                 color = WoodSoft,
                 modifier = Modifier.weight(1f),
             )
+            MiniButton("清过期日志") {
+                val removed = runCatching { inst?.logs?.prune() }.getOrNull().orEmpty()
+                message = if (removed.isEmpty()) "没有过期日志" else "已删 ${removed.size} 个旧日志文件"
+                refresh()
+            }
+            Spacer(Modifier.width(6.dp))
             MiniButton("刷新") { refresh() }
         }
         if (message.isNotEmpty()) {
@@ -1329,6 +1539,33 @@ private fun FileRow(
             Text(detail, fontSize = 10.sp, color = WoodSoft)
         }
         if (onDelete != null) MiniButton("删除", danger = true) { onDelete() }
+    }
+}
+
+/** 把批量结果压成一句人话：成功几个、失败几个，失败原因最多列三条。 */
+private fun summarize(verb: String, results: List<BatchResult>): String {
+    if (results.isEmpty()) return "没有实例可$verb"
+    val ok = results.count { it.ok }
+    val failed = results.filterNot { it.ok }
+    if (failed.isEmpty()) return "$verb 完成：$ok 个实例"
+    val detail = failed.take(3).joinToString("；") { "${it.name}：${it.error ?: "未知原因"}" }
+    val more = if (failed.size > 3) " 等 ${failed.size} 个" else ""
+    return "$verb 完成 $ok 个，失败 ${failed.size} 个$more — $detail"
+}
+
+@Composable
+private fun SmallAction(text: String, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
+    val color = when {
+        !enabled -> WoodSoft.copy(alpha = 0.4f)
+        danger -> Rust
+        else -> Wood
+    }
+    Box(
+        Modifier.border(1.dp, color, RoundedCornerShape(0.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(text, fontSize = 11.sp, color = color)
     }
 }
 

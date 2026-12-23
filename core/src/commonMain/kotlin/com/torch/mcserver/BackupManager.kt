@@ -5,11 +5,51 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /** 备份管理：对实例目录打包成 zip（保留 world / 配置 / 插件），记录元信息。 */
-class BackupManager(private val registry: InstanceRegistry) {
-    private val backupRoot: String get() = "${Platform.dataRoot}/backups"
+class BackupManager(
+    private val registry: InstanceRegistry,
+    /** 备份根目录。默认 dataRoot/backups；测试与多环境可注入独立目录。 */
+    private val backupRoot: String = "${Platform.dataRoot}/backups",
+) {
 
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
     private val metaPath get() = "$backupRoot/index.json"
+    private val policyPath get() = "$backupRoot/policy.json"
+
+    /** 备份保留策略：每个实例最多留几份；超出时自动删最旧的。 */
+    @Serializable
+    data class Policy(
+        val keepPerInstance: Int = 10,
+        val autoPrune: Boolean = true,
+    )
+
+    fun policy(): Policy {
+        if (!Platform.exists(policyPath)) return Policy()
+        return try {
+            json.decodeFromString<Policy>(Platform.readText(policyPath))
+        } catch (e: Exception) {
+            throw ServerException(ErrorCode.IO_ERROR, "读取备份策略失败: ${e.message}", e)
+        }
+    }
+
+    fun savePolicy(policy: Policy) {
+        if (policy.keepPerInstance < 1) {
+            throw ServerException(ErrorCode.INVALID_ARGUMENT, "保留份数必须 >= 1")
+        }
+        Platform.mkdirs(backupRoot)
+        Platform.writeText(policyPath, json.encodeToString(policy))
+    }
+
+    /**
+     * 按策略清理某个实例的旧备份，保留最新 keepPerInstance 份。
+     * 返回被删掉的记录，UI 可以直接告诉用户「顺手清了 N 份」。
+     */
+    fun prune(instanceId: String, policy: Policy = policy()): List<BackupRecord> {
+        if (!policy.autoPrune) return emptyList()
+        val mine = list(instanceId).sortedByDescending { it.createdAt }
+        val stale = mine.drop(policy.keepPerInstance)
+        stale.forEach { delete(it) }
+        return stale
+    }
 
     @Serializable
     data class BackupRecord(
@@ -58,6 +98,8 @@ class BackupManager(private val registry: InstanceRegistry) {
         } catch (e: Exception) {
             throw ServerException(ErrorCode.IO_ERROR, "写入备份索引失败: ${e.message}", e)
         }
+        // 新备份写完再按策略清旧的：先落盘后删除，中途失败也不会丢新备份。
+        prune(instance.config.id)
         return record
     }
 

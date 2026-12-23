@@ -58,6 +58,14 @@ data class InstanceSnapshot(
     val onlinePlayers: Int = 0,
 )
 
+/** 批量操作的单实例结果：ok=false 时 error 一定有内容。 */
+data class BatchResult(
+    val id: String,
+    val name: String,
+    val ok: Boolean,
+    val error: String? = null,
+)
+
 /** 控制台输出行。 */
 @Serializable
 data class ConsoleLine(

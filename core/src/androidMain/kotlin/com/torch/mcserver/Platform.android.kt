@@ -46,6 +46,7 @@ actual object Platform {
         val cal = java.util.Calendar.getInstance()
         cal.timeInMillis = epochMs
         return TimeFields(
+            year = cal.get(java.util.Calendar.YEAR),
             minute = cal.get(java.util.Calendar.MINUTE),
             hour = cal.get(java.util.Calendar.HOUR_OF_DAY),
             dayOfMonth = cal.get(java.util.Calendar.DAY_OF_MONTH),
@@ -60,6 +61,10 @@ actual object Platform {
 
     actual fun writeText(path: String, text: String) {
         val f = File(path); f.parentFile?.mkdirs(); f.writeText(text, Charsets.UTF_8)
+    }
+
+    actual fun appendText(path: String, text: String) {
+        val f = File(path); f.parentFile?.mkdirs(); f.appendText(text, Charsets.UTF_8)
     }
 
     actual fun readText(path: String): String = File(path).readText(Charsets.UTF_8)
