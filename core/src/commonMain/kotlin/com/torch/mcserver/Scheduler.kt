@@ -19,14 +19,18 @@ class Scheduler(
     private val backups: BackupManager,
     private val scope: CoroutineScope,
     private val tasksFile: String = "${Platform.dataRoot}/tasks.json",
+    private val runsFile: String = "${Platform.dataRoot}/task-runs.json",
     private val json: Json = Json { prettyPrint = true; ignoreUnknownKeys = true },
 ) {
     private val tasksPath get() = tasksFile
+    private val runsPath get() = runsFile
     private val _tasks = mutableListOf<ScheduledTask>()
+    private val _runs = mutableListOf<TaskRun>()
     private var ticker: Job? = null
 
     init {
         load()
+        loadRuns()
     }
 
     private fun load() {
@@ -47,7 +51,7 @@ class Scheduler(
     }
 
     fun add(task: ScheduledTask) {
-        CronExpression.parse(task.cron) // 校验合法性
+        if (task.trigger == TaskTrigger.CRON) CronExpression.parse(task.cron) // 校验合法性
         if (_tasks.any { it.id == task.id }) {
             throw ServerException(ErrorCode.ALREADY_EXISTS, "任务已存在: ${task.id}")
         }
@@ -70,15 +74,71 @@ class Scheduler(
 
     fun list(): List<ScheduledTask> = _tasks.toList()
 
+    /** 最近的执行记录，新的在前。 */
+    fun runs(limit: Int = 50): List<TaskRun> = _runs.sortedByDescending { it.at }.take(limit)
+
+    private fun loadRuns() {
+        if (!Platform.exists(runsPath)) return
+        runCatching {
+            _runs.addAll(json.decodeFromString<List<TaskRun>>(Platform.readText(runsPath)))
+        }.onFailure {
+            // 记录损坏不影响调度，直接当空历史，不抛给上层
+            _runs.clear()
+        }
+    }
+
+    private fun persistRuns() {
+        val trimmed = _runs.sortedByDescending { it.at }.take(RUNS_KEEP)
+        _runs.clear()
+        _runs.addAll(trimmed)
+        runCatching { Platform.writeText(runsPath, json.encodeToString(_runs.toList())) }
+    }
+
+    private fun record(task: ScheduledTask, ok: Boolean, detail: String) {
+        _runs.add(
+            TaskRun(
+                id = "${task.id}-${Platform.now()}",
+                taskId = task.id,
+                taskName = task.label(),
+                instanceId = task.instanceId,
+                at = Platform.now(),
+                ok = ok,
+                detail = detail,
+            ),
+        )
+        persistRuns()
+    }
+
+    /**
+     * 事件触发：实例启动/停止/崩溃时，把挂在该事件上的任务跑一遍。
+     * 由 TorchServer 监听实例状态后调用，调度器本身不订阅，避免耦合。
+     */
+    suspend fun fire(trigger: TaskTrigger, instanceId: String) {
+        if (trigger == TaskTrigger.CRON) {
+            throw ServerException(ErrorCode.INVALID_ARGUMENT, "定时任务不能当事件触发")
+        }
+        _tasks.filter { it.enabled && it.trigger == trigger && it.instanceId == instanceId }.forEach { task ->
+            try {
+                if (execute(task)) record(task, true, "已执行")
+            } catch (e: Exception) {
+                record(task, false, e.message ?: "执行失败")
+            }
+        }
+    }
+
     fun start() {
         if (ticker?.isActive == true) return
         ticker = scope.launch {
             while (true) {
                 val now = Platform.now()
-                _tasks.filter { it.enabled }.forEach { task ->
+                _tasks.filter { it.enabled && it.trigger == TaskTrigger.CRON }.forEach { task ->
                     if (CronExpression.parse(task.cron).matches(now)) {
-                        try { execute(task) }
-                        catch (e: Exception) { /* 单个任务失败不影响调度器，异常已记录到日志 */ }
+                        try {
+                            if (execute(task)) record(task, true, "按 cron ${task.cron} 执行")
+                        } catch (e: Exception) {
+                            // 单个任务失败不影响调度器，但要留下记录
+                            record(task, false, e.message ?: "执行失败")
+                        }
                     }
                 }
                 delay(60_000L - (now % 60_000L))
@@ -88,8 +148,9 @@ class Scheduler(
 
     fun stop() { ticker?.cancel(); ticker = null }
 
-    private suspend fun execute(task: ScheduledTask) {
-        val instance = try { registry.get(task.instanceId) } catch (_: ServerException) { return }
+    /** 真正执行；实例不存在返回 false，调用方不该把它记成成功。 */
+    private suspend fun execute(task: ScheduledTask): Boolean {
+        val instance = registry.find(task.instanceId) ?: return false
         // stop() 内有最多 10s 的阻塞轮询、备份是文件压缩，都不能跑在调度线程上。
         withContext(Dispatchers.IO) {
             when (val action = task.action) {
@@ -99,6 +160,21 @@ class Scheduler(
                 is TaskAction.Command -> instance.command(action.command)
             }
         }
+        return true
+    }
+
+    private fun ScheduledTask.label(): String {
+        val what = when (val a = action) {
+            TaskAction.Restart -> "重启"
+            TaskAction.Stop -> "停止"
+            TaskAction.Backup -> "备份"
+            is TaskAction.Command -> "指令 ${a.command}"
+        }
+        return "${trigger.label} · $what"
+    }
+
+    private companion object {
+        const val RUNS_KEEP = 200
     }
 
     /** 标准 5 段 cron 解析器。 */

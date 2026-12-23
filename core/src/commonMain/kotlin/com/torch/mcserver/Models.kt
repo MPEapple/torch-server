@@ -85,6 +85,28 @@ data class ScheduledTask(
     val cron: String,
     val action: TaskAction,
     val enabled: Boolean = true,
+    /** 触发方式：定时，或实例启动/停止/崩溃时。老数据没有这一项，按定时处理。 */
+    val trigger: TaskTrigger = TaskTrigger.CRON,
+)
+
+@Serializable
+enum class TaskTrigger(val label: String) {
+    CRON("定时"),
+    ON_START("实例启动后"),
+    ON_STOP("实例停止后"),
+    ON_CRASH("实例崩溃后"),
+}
+
+/** 一次任务执行的结果，给界面上"执行记录"用。 */
+@Serializable
+data class TaskRun(
+    val id: String,
+    val taskId: String,
+    val taskName: String,
+    val instanceId: String,
+    val at: Long,
+    val ok: Boolean,
+    val detail: String,
 )
 
 @Serializable

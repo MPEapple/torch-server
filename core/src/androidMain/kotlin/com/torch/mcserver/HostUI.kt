@@ -37,6 +37,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,11 +70,12 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 // 木牌风配色，与火把启动器一致。
-private val Cream = Color(0xFFF6EFD9)
-private val Wood = Color(0xFF5E3D1F)
-private val WoodSoft = Color(0xFF8A6A42)
-private val Green = Color(0xFF67B33F)
-private val Red = Color(0xFFB4453B)
+// 跟随宿主 MaterialTheme，和启动器同一个皮肤，不自造深色科技风
+private val Cream: Color @Composable get() = MaterialTheme.colorScheme.surfaceContainerLow
+private val Wood: Color @Composable get() = MaterialTheme.colorScheme.primary
+private val WoodSoft: Color @Composable get() = MaterialTheme.colorScheme.outline
+private val Green: Color @Composable get() = MaterialTheme.colorScheme.primary
+private val Red: Color @Composable get() = MaterialTheme.colorScheme.error
 
 /** 开服界面状态，全部由 AAR 内部管理。 */
 data class HostUiState(
@@ -462,7 +464,7 @@ private fun HostMainScreen(
                 Card(
                     modifier = Modifier.fillMaxWidth().clickable { vm.selectExisting(cfg) },
                     colors = CardDefaults.cardColors(
-                        containerColor = if (active) Cream else Color(0xFFEFE6CC),
+                        containerColor = if (active) Cream else MaterialTheme.colorScheme.surfaceContainerHigh,
                     ),
                     border = BorderStroke(1.dp, if (active) Green else WoodSoft),
                 ) {

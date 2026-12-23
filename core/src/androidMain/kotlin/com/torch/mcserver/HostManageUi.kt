@@ -22,11 +22,20 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import android.content.Context
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,8 +49,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -53,13 +64,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// ── 配色：纸质底 + 木色边 + 草地绿，与启动器同族，不用科技风深色 ──
-private val Paper = Color(0xFFF3EBDD)
-private val Wood = Color(0xFF6B4A2F)
-private val WoodSoft = Color(0xFF9C7B5C)
-private val Grass = Color(0xFF4E7A3A)
-private val Rust = Color(0xFFB4453B)
-private val Ink = Color(0xFF2C2C2C)
+// ── 配色：一律取自宿主 MaterialTheme，跟随启动器深浅色，不自造色板 ──
+// 名字保留是为了少改调用点；取值全部走 colorScheme，宿主换主题这里自动跟着换。
+private val Paper: Color @Composable get() = MaterialTheme.colorScheme.background
+private val Wood: Color @Composable get() = MaterialTheme.colorScheme.primary
+private val WoodSoft: Color @Composable get() = MaterialTheme.colorScheme.outline
+private val Grass: Color @Composable get() = MaterialTheme.colorScheme.primary
+private val Rust: Color @Composable get() = MaterialTheme.colorScheme.error
+private val Ink: Color @Composable get() = MaterialTheme.colorScheme.onBackground
+private val Faint: Color @Composable get() = MaterialTheme.colorScheme.surfaceVariant
+private val Warn: Color @Composable get() = MaterialTheme.colorScheme.tertiary
 
 private const val CONSOLE_CAP = 600
 
@@ -234,7 +248,7 @@ private fun InstanceList(
                 Column(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp)
                         .border(1.dp, WoodSoft, RoundedCornerShape(0.dp))
-                        .background(Color.White)
+                        .background(MaterialTheme.colorScheme.surface)
                         .clickable { onOpen(cfg.id) }
                         .padding(12.dp),
                 ) {
@@ -243,7 +257,7 @@ private fun InstanceList(
                             state.label(),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier
                                 .background(state.color(), RoundedCornerShape(0.dp))
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -415,7 +429,7 @@ private fun InstanceDetail(
                 state.label(),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.background(state.color(), RoundedCornerShape(0.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
@@ -587,7 +601,7 @@ private fun ConsoleTab(
         Spacer(Modifier.height(6.dp))
         Box(
             Modifier.fillMaxWidth().weight(1f)
-                .border(1.dp, WoodSoft, RoundedCornerShape(0.dp)).background(Color.White),
+                .border(1.dp, WoodSoft, RoundedCornerShape(0.dp)).background(MaterialTheme.colorScheme.surface),
         ) {
             LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(6.dp)) {
                 items(shown) { line ->
@@ -597,7 +611,7 @@ private fun ConsoleTab(
                         fontFamily = FontFamily.Monospace,
                         color = when (line.level) {
                             LogLevel.ERROR -> Rust
-                            LogLevel.WARN -> Color(0xFFB4763B)
+                            LogLevel.WARN -> MaterialTheme.colorScheme.tertiary
                             LogLevel.DEBUG -> WoodSoft
                             LogLevel.INFO -> Ink
                         },
@@ -670,6 +684,13 @@ private fun ConfigTab(
     var props by remember(inst.config.id) { mutableStateOf(inst.properties.readAll()) }
     var eula by remember(inst.config.id) { mutableStateOf(inst.properties.eulaAccepted()) }
     var msg by remember { mutableStateOf("") }
+    // server.properties 全量编辑：改动先攒在 dirty，点保存才落盘
+    var query by remember(inst.config.id) { mutableStateOf("") }
+    var group by remember(inst.config.id) { mutableStateOf<PropertiesSchema.Group?>(null) }
+    var rawMode by remember(inst.config.id) { mutableStateOf(false) }
+    var dirty by remember(inst.config.id) { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var newKey by remember(inst.config.id) { mutableStateOf("") }
+    var newValue by remember(inst.config.id) { mutableStateOf("") }
 
     // 运行参数（存在 instances.json 里，不写 server.properties）
     var maxMemory by remember(inst.config.id) { mutableStateOf(config.maxMemoryMb.toString()) }
@@ -681,59 +702,156 @@ private fun ConfigTab(
     var serverArgs by remember(inst.config.id) { mutableStateOf(config.extraServerArgs) }
     var javaPathText by remember(inst.config.id) { mutableStateOf(config.javaPath.orEmpty()) }
 
-    fun put(key: String, value: String) { props = props.toMutableMap().also { it[key] = value } }
-    fun flag(key: String) = props[key] == "true"
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Text("世界", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
-        Field("MOTD", props["motd"].orEmpty()) { put("motd", it) }
-        Field("端口", props["server-port"] ?: "25565") { put("server-port", it) }
-        Field("最大人数", props["max-players"] ?: "20") { put("max-players", it) }
-        Field("视距", props["view-distance"] ?: "10") { put("view-distance", it) }
-        Field("模拟距离", props["simulation-distance"] ?: "10") { put("simulation-distance", it) }
-        Field("出生保护半径", props["spawn-protection"] ?: "16") { put("spawn-protection", it) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("服务端配置", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood,
+                modifier = Modifier.weight(1f))
+            Text(
+                if (rawMode) "改回表单" else "原始键值",
+                fontSize = 11.sp,
+                color = Wood,
+                modifier = Modifier.clickable { rawMode = !rawMode; dirty = emptyMap() },
+            )
+        }
+        Spacer(Modifier.height(6.dp))
 
-        Text("难度", fontSize = 12.sp, color = Wood)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("peaceful", "easy", "normal", "hard").forEach { d ->
-                FilterChip(
-                    selected = props["difficulty"] == d,
-                    onClick = { put("difficulty", d) },
-                    label = { Text(d, fontSize = 10.sp) },
-                    shape = RoundedCornerShape(0.dp),
+        if (rawMode) {
+            Text(
+                "server.properties 里全部 ${props.size} 个键，含新版本新增和自定义项，改完一起保存",
+                fontSize = 10.sp,
+                color = WoodSoft,
+            )
+            Spacer(Modifier.height(6.dp))
+            props.keys.sorted().forEach { key ->
+                val spec = PropertiesSchema.find(key)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(key, fontSize = 11.sp, color = Ink, fontFamily = FontFamily.Monospace)
+                        Text(
+                            spec?.label ?: "未收录，按原样保存",
+                            fontSize = 9.sp,
+                            color = WoodSoft,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedTextField(
+                        value = dirty[key] ?: props[key].orEmpty(),
+                        onValueChange = { v -> dirty = dirty.toMutableMap().also { it[key] = v } },
+                        singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+                        modifier = Modifier.width(160.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "删",
+                        fontSize = 11.sp,
+                        color = Rust,
+                        modifier = Modifier.clickable {
+                            runCatching {
+                                inst.properties.deleteKey(key)
+                                props = inst.properties.readAll()
+                                dirty = dirty.toMutableMap().also { it.remove(key) }
+                                msg = "已删除 $key"
+                            }.onFailure { msg = "删除失败：${it.message}" }
+                        },
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = newKey,
+                    onValueChange = { newKey = it },
+                    singleLine = true,
+                    label = { Text("新键名", fontSize = 10.sp) },
+                    textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                OutlinedTextField(
+                    value = newValue,
+                    onValueChange = { newValue = it },
+                    singleLine = true,
+                    label = { Text("值", fontSize = 10.sp) },
+                    textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "加入",
+                    fontSize = 12.sp,
+                    color = Wood,
+                    modifier = Modifier.clickable {
+                        if (newKey.isBlank()) msg = "键名不能为空"
+                        else {
+                            dirty = dirty.toMutableMap().also { it[newKey.trim()] = newValue }
+                            newKey = ""
+                            newValue = ""
+                        }
+                    },
                 )
             }
-        }
-        Text("游戏模式", fontSize = 12.sp, color = Wood)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("survival", "creative", "adventure").forEach { mode ->
+        } else {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                label = { Text("搜索：键名 / 中文名 / 说明", fontSize = 11.sp) },
+                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 FilterChip(
-                    selected = props["gamemode"] == mode,
-                    onClick = { put("gamemode", mode) },
-                    label = { Text(mode, fontSize = 10.sp) },
+                    selected = group == null,
+                    onClick = { group = null },
+                    label = { Text("全部 ${PropertiesSchema.specs.size}", fontSize = 10.sp) },
                     shape = RoundedCornerShape(0.dp),
                 )
+                PropertiesSchema.Group.values().forEach { g ->
+                    FilterChip(
+                        selected = group == g,
+                        onClick = { group = g },
+                        label = { Text(g.label, fontSize = 10.sp) },
+                        shape = RoundedCornerShape(0.dp),
+                    )
+                }
             }
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(
-                "PVP" to "pvp",
-                "白名单" to "white-list",
-                "正版验证" to "online-mode",
-                "允许飞行" to "allow-flight",
-                "生成怪物" to "spawn-monsters",
-                "生成动物" to "spawn-animals",
-            ).forEach { (label, key) ->
-                FilterChip(
-                    selected = flag(key),
-                    onClick = { put(key, if (flag(key)) "false" else "true") },
-                    label = { Text(label, fontSize = 10.sp) },
-                    shape = RoundedCornerShape(0.dp),
+            Spacer(Modifier.height(4.dp))
+            val shown = PropertiesSchema.search(query).filter { group == null || it.group == group }
+            if (shown.isEmpty()) Text("没有匹配的配置项", fontSize = 11.sp, color = WoodSoft)
+            shown.forEach { spec ->
+                PropertyRow(
+                    spec = spec,
+                    current = dirty[spec.key] ?: props[spec.key] ?: spec.default,
+                    edited = dirty.containsKey(spec.key),
+                    onEdit = { v -> dirty = dirty.toMutableMap().also { it[spec.key] = v } },
+                    onReset = {
+                        runCatching {
+                            inst.properties.resetToDefault(spec.key)
+                            props = inst.properties.readAll()
+                            dirty = dirty.toMutableMap().also { it.remove(spec.key) }
+                            msg = "${spec.label} 已恢复默认"
+                        }.onFailure { msg = "恢复失败：${it.message}" }
+                    },
                 )
             }
         }
 
+        if (dirty.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("待保存 ${dirty.size} 项", fontSize = 11.sp, color = Rust, modifier = Modifier.weight(1f))
+                Text("放弃修改", fontSize = 11.sp, color = WoodSoft, modifier = Modifier.clickable { dirty = emptyMap() })
+            }
+        }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
         Spacer(Modifier.height(10.dp))
@@ -775,24 +893,9 @@ private fun ConfigTab(
         Button(
             onClick = {
                 runCatching {
-                    inst.properties.write(
-                        ServerProperties.Values(
-                            motd = props["motd"],
-                            port = props["server-port"]?.toIntOrNull(),
-                            maxPlayers = props["max-players"]?.toIntOrNull(),
-                            onlineMode = props["online-mode"]?.toBooleanStrictOrNull(),
-                            allowFlight = props["allow-flight"]?.toBooleanStrictOrNull(),
-                            difficulty = props["difficulty"],
-                            gameMode = props["gamemode"],
-                            spawnProtection = props["spawn-protection"]?.toIntOrNull(),
-                            viewDistance = props["view-distance"]?.toIntOrNull(),
-                            simulationDistance = props["simulation-distance"]?.toIntOrNull(),
-                            pvp = props["pvp"]?.toBooleanStrictOrNull(),
-                            whiteList = props["white-list"]?.toBooleanStrictOrNull(),
-                            spawnAnimals = props["spawn-animals"]?.toBooleanStrictOrNull(),
-                            spawnMonsters = props["spawn-monsters"]?.toBooleanStrictOrNull(),
-                        ),
-                    )
+                    inst.properties.writeAny(dirty)
+                    props = inst.properties.readAll()
+                    dirty = emptyMap()
                     onChange(
                         config.copy(
                             maxMemoryMb = maxMemory.toIntOrNull()?.coerceIn(512, 8192) ?: config.maxMemoryMb,
@@ -806,7 +909,7 @@ private fun ConfigTab(
                             javaPath = javaPathText.trim().ifEmpty { null },
                         ),
                     )
-                    msg = "已保存，下次启动生效"
+                    msg = "已保存 ${props.size} 项，重启实例后生效"
                 }.onFailure { msg = "保存失败：${it.message}" }
             },
             modifier = Modifier.fillMaxWidth(),
@@ -817,6 +920,82 @@ private fun ConfigTab(
             Text(msg, fontSize = 11.sp, color = WoodSoft)
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** 单个配置项：按类型换控件，布尔用开关，枚举用一排标签，其余用输入框。 */
+@Composable
+private fun PropertyRow(
+    spec: PropertiesSchema.Spec,
+    current: String,
+    edited: Boolean,
+    onEdit: (String) -> Unit,
+    onReset: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp)
+            .border(1.dp, if (edited) Rust else WoodSoft.copy(alpha = 0.45f), RoundedCornerShape(0.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(spec.label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Ink)
+                    if (edited) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            "改",
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.background(Rust).padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                Text(spec.key, fontSize = 9.sp, color = WoodSoft, fontFamily = FontFamily.Monospace)
+            }
+            if (current != spec.default) {
+                Text("恢复默认", fontSize = 10.sp, color = Wood, modifier = Modifier.clickable { onReset() })
+            }
+        }
+        val note = buildString {
+            if (spec.range != null) append("范围 ").append(spec.range.first).append('~').append(spec.range.last)
+            if (spec.range != null && spec.hint.isNotEmpty()) append(" · ")
+            append(spec.hint)
+        }
+        if (note.isNotEmpty()) Text(note, fontSize = 9.sp, color = WoodSoft)
+        Spacer(Modifier.height(4.dp))
+        when (spec.type) {
+            PropertiesSchema.Type.BOOL -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = current == "true", onCheckedChange = { onEdit(if (it) "true" else "false") })
+                Spacer(Modifier.width(8.dp))
+                Text(if (current == "true") "开" else "关", fontSize = 11.sp, color = WoodSoft)
+            }
+            PropertiesSchema.Type.ENUM -> Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                spec.options.forEach { opt ->
+                    FilterChip(
+                        selected = current == opt,
+                        onClick = { onEdit(opt) },
+                        label = { Text(opt.substringAfter(':'), fontSize = 10.sp) },
+                        shape = RoundedCornerShape(0.dp),
+                    )
+                }
+            }
+            else -> OutlinedTextField(
+                value = current,
+                onValueChange = onEdit,
+                singleLine = true,
+                textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = if (spec.type == PropertiesSchema.Type.INT) {
+                    KeyboardOptions(keyboardType = KeyboardType.Number)
+                } else {
+                    KeyboardOptions.Default
+                },
+            )
+        }
     }
 }
 
@@ -853,7 +1032,7 @@ private fun PluginTab(inst: ServerInstance?) {
                         Text(
                             if (p.enabled) "启用" else "禁用",
                             fontSize = 9.sp,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.background(if (p.enabled) Grass else WoodSoft)
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
@@ -1253,9 +1432,9 @@ private fun StatusTab(snapshot: InstanceSnapshot?, config: InstanceConfig, state
         Spacer(Modifier.height(12.dp))
 
         Spark("CPU", "%", cpu, 100f, Grass)
-        Spark("内存", " MB", mem, config.maxMemoryMb.toFloat().coerceAtLeast(512f), Color(0xFF8A6A3F))
+        Spark("内存", " MB", mem, config.maxMemoryMb.toFloat().coerceAtLeast(512f), MaterialTheme.colorScheme.secondary)
         Spark("在线人数", " 人", online, onlineCeiling(online), Wood)
-        Spark("TPS", "", tps, 20f, Color(0xFF4A6E8A))
+        Spark("TPS", "", tps, 20f, MaterialTheme.colorScheme.primary)
         Spacer(Modifier.height(10.dp))
         Text("每 1.5 秒采一点，保留最近 60 点。", fontSize = 10.sp, color = WoodSoft)
         Spacer(Modifier.height(24.dp))
@@ -1274,6 +1453,7 @@ private fun Metric(label: String, value: String, modifier: Modifier = Modifier) 
 @Composable
 private fun Spark(title: String, unit: String, values: List<Float>, ceiling: Float, color: Color) {
     val last = values.lastOrNull()
+    val soft = WoodSoft
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood, modifier = Modifier.weight(1f))
@@ -1286,8 +1466,8 @@ private fun Spark(title: String, unit: String, values: List<Float>, ceiling: Flo
         Spacer(Modifier.height(4.dp))
         Canvas(
             Modifier.fillMaxWidth().height(64.dp)
-                .background(Color(0xFFFBF6EC), RoundedCornerShape(0.dp))
-                .border(1.dp, WoodSoft.copy(alpha = 0.35f), RoundedCornerShape(0.dp)),
+                .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(0.dp))
+                .border(1.dp, soft.copy(alpha = 0.35f), RoundedCornerShape(0.dp)),
         ) {
             val w = size.width
             val h = size.height
@@ -1296,7 +1476,7 @@ private fun Spark(title: String, unit: String, values: List<Float>, ceiling: Flo
             // 四分之一网格
             for (i in 1..3) {
                 val y = top + (bottom - top) * i / 4f
-                drawLine(WoodSoft.copy(alpha = 0.18f), Offset(0f, y), Offset(w, y), 1f)
+                drawLine(soft.copy(alpha = 0.18f), Offset(0f, y), Offset(w, y), 1f)
             }
             if (values.size >= 2) {
                 val step = w / (SAMPLE_CAP - 1).toFloat()
@@ -1347,9 +1527,13 @@ private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: Coroutin
     var action by remember { mutableStateOf<TaskAction>(TaskAction.Backup) }
     var commandText by remember { mutableStateOf("say 服务器将在 5 分钟后重启") }
     var message by remember { mutableStateOf("") }
+    var trigger by remember { mutableStateOf(TaskTrigger.CRON) }
+    var runs by remember { mutableStateOf<List<TaskRun>>(emptyList()) }
 
     fun refresh() {
         tasks = runCatching { server.scheduler.list().filter { it.instanceId == config.id } }
+            .getOrDefault(emptyList())
+        runs = runCatching { server.scheduler.runs(40).filter { it.instanceId == config.id } }
             .getOrDefault(emptyList())
     }
 
@@ -1370,9 +1554,15 @@ private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: Coroutin
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(task.cron, fontSize = 14.sp, fontFamily = FontFamily.Monospace, color = Ink)
                     Text(
-                        task.action.label() + if (task.enabled) "" else "（已停用）",
+                        if (task.trigger == TaskTrigger.CRON) task.cron else task.trigger.label,
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Ink,
+                    )
+                    Text(
+                        (if (task.trigger == TaskTrigger.CRON) "" else "启动/停止/崩溃触发 · ") +
+                            task.action.label() + if (task.enabled) "" else "（已停用）",
                         fontSize = 11.sp,
                         color = if (task.enabled) Grass else WoodSoft,
                     )
@@ -1400,23 +1590,39 @@ private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: Coroutin
         Spacer(Modifier.height(12.dp))
 
         Text("新建任务", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood)
-        // 常用节奏直接点，省得手写 cron（仍然可以自己改）
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            listOf(
-                Triple("每天 4 点备份", "0 4 * * *", TaskAction.Backup),
-                Triple("每 6 小时备份", "0 */6 * * *", TaskAction.Backup),
-                Triple("每天 5 点重启", "0 5 * * *", TaskAction.Restart),
-            ).forEach { (label, preset, presetAction) ->
+        Text("触发方式", fontSize = 11.sp, color = WoodSoft)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TaskTrigger.values().forEach { t ->
                 FilterChip(
-                    selected = cron == preset && action == presetAction,
-                    onClick = { cron = preset; action = presetAction },
-                    label = { Text(label, fontSize = 10.sp) },
+                    selected = trigger == t,
+                    onClick = { trigger = t },
+                    label = { Text(t.label, fontSize = 10.sp) },
                     shape = RoundedCornerShape(0.dp),
-                    modifier = Modifier.padding(end = 4.dp),
                 )
             }
         }
-        Field("cron（分 时 日 月 周）", cron) { cron = it }
+        if (trigger == TaskTrigger.CRON) {
+            // 常用节奏直接点，省得手写 cron（仍然可以自己改）
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+                listOf(
+                    Triple("每天 4 点备份", "0 4 * * *", TaskAction.Backup),
+                    Triple("每 6 小时备份", "0 */6 * * *", TaskAction.Backup),
+                    Triple("每天 5 点重启", "0 5 * * *", TaskAction.Restart),
+                ).forEach { (label, preset, presetAction) ->
+                    FilterChip(
+                        selected = cron == preset && action == presetAction,
+                        onClick = { cron = preset; action = presetAction },
+                        label = { Text(label, fontSize = 10.sp) },
+                        shape = RoundedCornerShape(0.dp),
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                }
+            }
+            Field("cron（分 时 日 月 周）", cron) { cron = it }
+        }
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth()) {
             listOf(
@@ -1455,8 +1661,9 @@ private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: Coroutin
                     val task = ScheduledTask(
                         id = "task-${Platform.now()}",
                         instanceId = config.id,
-                        cron = cron.trim(),
+                        cron = if (trigger == TaskTrigger.CRON) cron.trim() else "",
                         action = finalAction,
+                        trigger = trigger,
                     )
                     runCatching { server.scheduler.add(task) }
                         .onFailure { message = it.message ?: "添加失败" }
@@ -1470,8 +1677,46 @@ private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: Coroutin
             Spacer(Modifier.height(6.dp))
             Text(message, fontSize = 11.sp, color = Rust)
         }
+
+        Spacer(Modifier.height(16.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(WoodSoft.copy(alpha = 0.35f)))
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("执行记录", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Wood, modifier = Modifier.weight(1f))
+            MiniButton("刷新") { refresh() }
+        }
+        if (runs.isEmpty()) {
+            Text("还没有执行过", fontSize = 11.sp, color = WoodSoft)
+        }
+        runs.forEach { run ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (run.ok) "成功" else "失败",
+                    fontSize = 9.sp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.background(if (run.ok) Grass else Rust)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(run.taskName, fontSize = 11.sp, color = Ink)
+                    Text(
+                        "${formatTime(run.at)} · ${run.detail}",
+                        fontSize = 9.sp,
+                        color = WoodSoft,
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** 时间戳转 MM-dd HH:mm，记录里够用了。 */
+private fun formatTime(epochMs: Long): String {
+    val t = Platform.timeFields(epochMs)
+    fun two(n: Int) = if (n < 10) "0$n" else "$n"
+    return "${two(t.month)}-${two(t.dayOfMonth)} ${two(t.hour)}:${two(t.minute)}"
 }
 
 private fun TaskAction.label(): String = when (this) {
@@ -1567,11 +1812,22 @@ private const val TEXT_PREVIEW_CAP = 256 * 1024
 @Composable
 private fun FileTab(inst: ServerInstance?) {
     val root = inst?.instanceDir ?: return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var dir by remember(inst.config.id) { mutableStateOf(root) }
     var entries by remember { mutableStateOf<List<File>>(emptyList()) }
     var editing by remember { mutableStateOf<File?>(null) }
     var content by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
+    var actionTarget by remember { mutableStateOf<File?>(null) }
+    var renameTarget by remember { mutableStateOf<File?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var mkdirOpen by remember { mutableStateOf(false) }
+    var mkdirText by remember { mutableStateOf("") }
+    var urlOpen by remember { mutableStateOf(false) }
+    var urlText by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var pendingExport by remember { mutableStateOf<File?>(null) }
 
     fun refresh() {
         entries = File(dir).listFiles()
@@ -1580,6 +1836,37 @@ private fun FileTab(inst: ServerInstance?) {
     }
 
     LaunchedEffect(dir) { refresh() }
+
+    // 导出：让用户选保存位置，不申请存储权限
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri ->
+        val target = pendingExport
+        pendingExport = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                target.inputStream().use { it.copyTo(out) }
+            } ?: throw ServerException(ErrorCode.IO_ERROR, "无法写入所选位置")
+            message = "已导出 ${target.name}"
+        }.onFailure { message = "导出失败：${it.message}" }
+    }
+
+    // 从手机里挑文件上传
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val name = queryDisplayName(context, uri) ?: "upload-${Platform.now()}.bin"
+            val dest = File(dir, uniqueName(File(dir), name))
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { input.copyTo(it) }
+            } ?: throw ServerException(ErrorCode.IO_ERROR, "读不到所选文件")
+            message = "已上传 ${dest.name}"
+            refresh()
+        }.onFailure { message = "上传失败：${it.message}" }
+    }
 
     val editingFile = editing
     if (editingFile != null) {
@@ -1619,13 +1906,27 @@ private fun FileTab(inst: ServerInstance?) {
                 color = WoodSoft,
                 modifier = Modifier.weight(1f),
             )
+            MiniButton("刷新") { refresh() }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            MiniButton("上传") { importLauncher.launch(arrayOf("*/*")) }
+            MiniButton("从链接下") { urlOpen = true }
+            MiniButton("新建目录") { mkdirText = ""; mkdirOpen = true }
             MiniButton("清过期日志") {
                 val removed = runCatching { inst?.logs?.prune() }.getOrNull().orEmpty()
                 message = if (removed.isEmpty()) "没有过期日志" else "已删 ${removed.size} 个旧日志文件"
                 refresh()
             }
-            Spacer(Modifier.width(6.dp))
-            MiniButton("刷新") { refresh() }
+        }
+        if (busy) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Wood)
+                Spacer(Modifier.width(6.dp))
+                Text("下载中…", fontSize = 11.sp, color = WoodSoft)
+            }
         }
         if (message.isNotEmpty()) {
             Text(message, fontSize = 11.sp, color = Rust, modifier = Modifier.padding(horizontal = 12.dp))
@@ -1635,7 +1936,7 @@ private fun FileTab(inst: ServerInstance?) {
                 item {
                     FileRow(name = "..", detail = "上级目录", isDir = true, onOpen = {
                         dir = File(dir).parentFile?.absolutePath ?: root
-                    }, onDelete = null)
+                    }, onMore = null)
                 }
             }
             items(entries, key = { it.absolutePath }) { f ->
@@ -1654,16 +1955,185 @@ private fun FileTab(inst: ServerInstance?) {
                                 .onFailure { message = "不是文本文件或读不出来" }
                         }
                     },
-                    onDelete = {
-                        runCatching {
-                            if (f.isDirectory) f.deleteRecursively() else f.delete()
-                        }.onFailure { message = it.message ?: "删除失败" }
-                        refresh()
-                    },
+                    onMore = { actionTarget = f },
                 )
             }
         }
     }
+
+    // 条目操作：重命名 / 压缩 / 解压 / 导出 / 删除
+    actionTarget?.let { f ->
+        AlertDialog(
+            onDismissRequest = { actionTarget = null },
+            title = { Text(f.name, fontSize = 14.sp) },
+            text = {
+                Column {
+                    ActionLine("重命名") { actionTarget = null; renameTarget = f; renameText = f.name }
+                    ActionLine("压缩成 zip") {
+                        actionTarget = null
+                        runCatching {
+                            val zip = File(dir, uniqueName(File(dir), "${f.name}.zip"))
+                            Platform.compressToZip(f.absolutePath, zip.absolutePath)
+                            message = "已压缩为 ${zip.name}"
+                        }.onFailure { message = "压缩失败：${it.message}" }
+                        refresh()
+                    }
+                    if (f.isFile && f.name.endsWith(".zip", true)) {
+                        ActionLine("解压到当前目录") {
+                            actionTarget = null
+                            runCatching {
+                                val target = File(dir, uniqueName(File(dir), f.nameWithoutExtension))
+                                Platform.extractZip(f.absolutePath, target.absolutePath)
+                                message = "已解压到 ${target.name}"
+                            }.onFailure { message = "解压失败：${it.message}" }
+                            refresh()
+                        }
+                    }
+                    if (f.isFile) {
+                        ActionLine("导出到手机") {
+                            actionTarget = null
+                            pendingExport = f
+                            exportLauncher.launch(f.name)
+                        }
+                    }
+                    ActionLine("删除", danger = true) {
+                        actionTarget = null
+                        runCatching {
+                            if (f.isDirectory) f.deleteRecursively() else f.delete()
+                        }.onFailure { message = "删除失败：${it.message}" }
+                        refresh()
+                    }
+                }
+            },
+            confirmButton = { Text("关闭", fontSize = 12.sp, color = Wood, modifier = Modifier.clickable { actionTarget = null }) },
+        )
+    }
+
+    renameTarget?.let { f ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名", fontSize = 14.sp) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                )
+            },
+            confirmButton = {
+                Text("确定", fontSize = 12.sp, color = Wood, modifier = Modifier.clickable {
+                    val name = renameText.trim()
+                    if (name.isEmpty()) {
+                        message = "名字不能为空"
+                    } else {
+                        runCatching {
+                            Platform.rename(f.absolutePath, File(f.parentFile, name).absolutePath)
+                            message = "已重命名为 $name"
+                        }.onFailure { message = "重命名失败：${it.message}" }
+                    }
+                    renameTarget = null
+                    refresh()
+                })
+            },
+            dismissButton = { Text("取消", fontSize = 12.sp, color = WoodSoft, modifier = Modifier.clickable { renameTarget = null }) },
+        )
+    }
+
+    if (mkdirOpen) {
+        AlertDialog(
+            onDismissRequest = { mkdirOpen = false },
+            title = { Text("新建目录", fontSize = 14.sp) },
+            text = {
+                OutlinedTextField(
+                    value = mkdirText,
+                    onValueChange = { mkdirText = it },
+                    singleLine = true,
+                    label = { Text("目录名", fontSize = 11.sp) },
+                    textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
+                )
+            },
+            confirmButton = {
+                Text("创建", fontSize = 12.sp, color = Wood, modifier = Modifier.clickable {
+                    val name = mkdirText.trim()
+                    if (name.isEmpty()) message = "名字不能为空"
+                    else runCatching { Platform.mkdirs(File(dir, name).absolutePath); message = "已创建 $name" }
+                        .onFailure { message = "创建失败：${it.message}" }
+                    mkdirOpen = false
+                    refresh()
+                })
+            },
+            dismissButton = { Text("取消", fontSize = 12.sp, color = WoodSoft, modifier = Modifier.clickable { mkdirOpen = false }) },
+        )
+    }
+
+    if (urlOpen) {
+        AlertDialog(
+            onDismissRequest = { urlOpen = false },
+            title = { Text("从链接下载到当前目录", fontSize = 14.sp) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = urlText,
+                        onValueChange = { urlText = it },
+                        singleLine = true,
+                        label = { Text("http(s) 直链", fontSize = 11.sp) },
+                        textStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+                    )
+                    Text("插件、地图、jar 都能这么传", fontSize = 9.sp, color = WoodSoft)
+                }
+            },
+            confirmButton = {
+                Text("下载", fontSize = 12.sp, color = Wood, modifier = Modifier.clickable {
+                    val url = urlText.trim()
+                    urlOpen = false
+                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                        message = "只支持 http/https 链接"
+                    } else {
+                        val name = uniqueName(File(dir), url.substringAfterLast('/').substringBefore('?').ifEmpty { "download.bin" })
+                        val dest = File(dir, name)
+                        busy = true
+                        scope.launch {
+                            runCatching {
+                                HttpClientFactory.download(url, dest.absolutePath) { }
+                                message = "已下载 $name"
+                            }.onFailure { message = "下载失败：${it.message}" }
+                            busy = false
+                            refresh()
+                        }
+                    }
+                })
+            },
+            dismissButton = { Text("取消", fontSize = 12.sp, color = WoodSoft, modifier = Modifier.clickable { urlOpen = false }) },
+        )
+    }
+}
+
+/** 同名文件不覆盖，自动加 (1)(2)。 */
+private fun uniqueName(dir: File, name: String): String {
+    if (!File(dir, name).exists()) return name
+    val base = name.substringBeforeLast('.', name)
+    val ext = if (name.contains('.')) "." + name.substringAfterLast('.') else ""
+    var i = 1
+    while (File(dir, "$base($i)$ext").exists()) i++
+    return "$base($i)$ext"
+}
+
+/** 取 SAF 里文件的显示名。 */
+private fun queryDisplayName(context: Context, uri: android.net.Uri): String? =
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+    }.getOrNull()
+
+@Composable
+private fun ActionLine(text: String, danger: Boolean = false, onClick: () -> Unit) {
+    Text(
+        text,
+        fontSize = 12.sp,
+        color = if (danger) Rust else Ink,
+        modifier = Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 8.dp),
+    )
 }
 
 @Composable
@@ -1672,7 +2142,7 @@ private fun FileRow(
     detail: String,
     isDir: Boolean,
     onOpen: () -> Unit,
-    onDelete: (() -> Unit)?,
+    onMore: (() -> Unit)?,
 ) {
     Row(
         Modifier.fillMaxWidth().clickable { onOpen() }.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1684,7 +2154,7 @@ private fun FileRow(
             Text(name, fontSize = 13.sp, color = Ink, maxLines = 1)
             Text(detail, fontSize = 10.sp, color = WoodSoft)
         }
-        if (onDelete != null) MiniButton("删除", danger = true) { onDelete() }
+        if (onMore != null) MiniButton("操作") { onMore() }
     }
 }
 
@@ -1771,10 +2241,11 @@ private fun InstanceState.label(): String = when (this) {
     InstanceState.CRASHED -> "已崩溃"
 }
 
+@Composable
 private fun InstanceState.color(): Color = when (this) {
     InstanceState.STOPPED -> WoodSoft
-    InstanceState.STARTING -> Color(0xFFB4763B)
+    InstanceState.STARTING -> MaterialTheme.colorScheme.tertiary
     InstanceState.RUNNING -> Grass
-    InstanceState.STOPPING -> Color(0xFFB4763B)
+    InstanceState.STOPPING -> MaterialTheme.colorScheme.tertiary
     InstanceState.CRASHED -> Rust
 }

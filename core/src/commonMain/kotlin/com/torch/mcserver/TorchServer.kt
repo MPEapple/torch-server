@@ -1,6 +1,8 @@
 package com.torch.mcserver
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -153,15 +155,47 @@ class TorchServer(
     }
 
     /** 启动调度器与监控。 */
+    private var eventWatcher: Job? = null
+
     fun startBackground() {
         scheduler.start()
         monitor.start()
         registry.all().forEach { monitor.observe(it) }
+        watchInstanceEvents()
     }
 
     fun stopBackground() {
         scheduler.stop()
         monitor.stop()
+        eventWatcher?.cancel()
+        eventWatcher = null
+    }
+
+    /**
+     * 监听实例状态，把「启动后 / 停止后 / 崩溃后」三类事件任务打出去。
+     * 只在状态真的变化时触发，避免同一个状态反复重放把任务刷爆。
+     */
+    private fun watchInstanceEvents() {
+        if (eventWatcher?.isActive == true) return
+        eventWatcher = scope.launch {
+            registry.all().forEach { instance ->
+                launch {
+                    var last: InstanceState? = instance.state.value
+                    instance.state.collect { now ->
+                        val prev = last
+                        last = now
+                        if (prev == now) return@collect
+                        val trigger = when (now) {
+                            InstanceState.RUNNING -> TaskTrigger.ON_START
+                            InstanceState.STOPPED -> TaskTrigger.ON_STOP
+                            InstanceState.CRASHED -> TaskTrigger.ON_CRASH
+                            else -> null
+                        } ?: return@collect
+                        runCatching { scheduler.fire(trigger, instance.config.id) }
+                    }
+                }
+            }
+        }
     }
 
     /**
