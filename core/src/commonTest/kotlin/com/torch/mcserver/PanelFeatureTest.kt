@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -75,6 +77,36 @@ class PanelFeatureTest {
         assertEquals(1, s.runs().size)
 
         assertFailsWith<ServerException> { runBlocking { s.runNow("没这个任务") } }
+    }
+
+    @Test
+    fun 扫描目录能发现新解压的实例() {
+        // 模拟用户从文件页解压一个服务端包进来：目录里只有 instance.json
+        val source = InstanceConfig(
+            id = "imported",
+            name = "导入的服",
+            version = "1.20.4",
+            coreType = CoreType.PAPER,
+            port = 25600,
+        )
+        Platform.mkdirs("$root/instances/imported")
+        Platform.writeText("$root/instances/imported/instance.json", Json.encodeToString(source))
+
+        val reg = InstanceRegistry(scope, root)
+        // 构造时会 load 一次，这里先确认它认到了
+        assertTrue(reg.all().any { it.config.id == "imported" }, "构造时就该扫到")
+
+        // 再模拟运行中新增一个目录
+        val late = source.copy(id = "late", name = "后放进来的", port = 25601)
+        Platform.mkdirs("$root/instances/late")
+        Platform.writeText("$root/instances/late/instance.json", Json.encodeToString(late))
+
+        val found = reg.rescan()
+        assertEquals(1, found.size)
+        assertEquals("late", found.first().id)
+        assertTrue(reg.get("late").config.name == "后放进来的")
+        // 再扫一次不该重复
+        assertTrue(reg.rescan().isEmpty())
     }
 
     @Test

@@ -74,6 +74,35 @@ class InstanceRegistry(
         if (fromDisk.keys.any { it !in indexed }) persist()
     }
 
+    /**
+     * 重新扫一遍 instances/ 目录，把新出现的实例接进来。
+     * 用文件页传上服务端包、解压完回到列表点一下就能看见，等于「导入实例」。
+     */
+    fun rescan(): List<InstanceConfig> {
+        if (!Platform.exists(instancesDir)) return emptyList()
+        val found = mutableListOf<InstanceConfig>()
+        Platform.listChildren(instancesDir).forEach { child ->
+            val cfgPath = "$instancesDir/$child/instance.json"
+            if (!Platform.exists(cfgPath)) return@forEach
+            val cfg = runCatching {
+                json.decodeFromString<InstanceConfig>(Platform.readText(cfgPath))
+            }.getOrNull() ?: return@forEach
+            if (_configs.value.any { it.id == cfg.id }) return@forEach
+            // 端口被别的实例占了就往后挪，不因为一个包把整次扫描卡住
+            var port = cfg.port
+            while (_configs.value.any { it.port == port }) port++
+            val fixed = cfg.copy(port = port)
+            _configs.value = _configs.value + fixed
+            instances[fixed.id] = ServerInstance(fixed, scope, root)
+            found += fixed
+        }
+        if (found.isNotEmpty()) {
+            found.forEach { persistInstance(it) }
+            persist()
+        }
+        return found
+    }
+
     private fun persist() {
         try {
             Platform.writeText(configPath, json.encodeToString(_configs.value))

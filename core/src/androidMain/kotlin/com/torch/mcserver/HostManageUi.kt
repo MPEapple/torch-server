@@ -142,6 +142,16 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
                     batchMessage = summarize("启动", results)
                 }
             },
+            onRescan = {
+                scope.launch {
+                    runCatching { withContext(Dispatchers.IO) { server.registry.rescan() } }
+                        .onSuccess { found ->
+                            batchMessage = if (found.isEmpty()) "目录里没有新实例"
+                            else "发现 ${found.size} 个：${found.joinToString { "${it.name}(${it.port})" }}"
+                        }
+                        .onFailure { batchMessage = "扫描失败：${it.message}" }
+                }
+            },
             onCommandAll = { line ->
                 scope.launch {
                     runCatching { server.commandAll(line) }
@@ -196,12 +206,19 @@ private fun InstanceList(
     onStartAll: () -> Unit = {},
     onStopAll: () -> Unit = {},
     onCommandAll: (String) -> Unit = {},
+    onRescan: () -> Unit = {},
     batchMessage: String = "",
 ) {
     var cmdOpen by remember { mutableStateOf(false) }
     var cmdText by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Paper)) {
         Bar(title = "手机开服", onBack = onBack) {
+            Text(
+                "扫描目录",
+                fontSize = 14.sp,
+                color = Wood,
+                modifier = Modifier.clickable { onRescan() }.padding(8.dp),
+            )
             Text(
                 "新建",
                 fontSize = 14.sp,
