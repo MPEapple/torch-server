@@ -110,12 +110,13 @@ class Scheduler(
     }
 
     private fun record(task: ScheduledTask, ok: Boolean, detail: String): TaskRun {
+        val now = Platform.now()
         val run = TaskRun(
-            id = "${task.id}-${Platform.now()}",
+            id = "${task.id}-$now",
             taskId = task.id,
             taskName = task.label(),
             instanceId = task.instanceId,
-            at = Platform.now(),
+            at = now,
             ok = ok,
             detail = detail,
         )

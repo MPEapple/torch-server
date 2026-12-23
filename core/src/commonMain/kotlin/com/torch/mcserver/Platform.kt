@@ -151,14 +151,16 @@ expect object HttpClientFactory {
  * 递归统计目录占用。目录在有的平台 fileSize 返回 0，所以先看有没有子项再决定要不要深入。
  * 统计不出来就跳过，不让面板因为一个坏文件崩掉。
  */
-fun dirSize(path: String): Long {
+fun dirSize(path: String, depth: Int = 0): Long {
+    // 深度兜底：软链接成环时不至于把面板卡死
+    if (depth > 16) return 0
     if (!Platform.exists(path)) return 0
     var total = 0L
     val children = runCatching { Platform.listChildren(path) }.getOrDefault(emptyList())
     if (children.isEmpty()) return runCatching { Platform.fileSize(path) }.getOrDefault(0L)
     children.forEach { child ->
         val full = if (path.endsWith("/")) "$path$child" else "$path/$child"
-        total += dirSize(full)
+        total += dirSize(full, depth + 1)
     }
     return total
 }
