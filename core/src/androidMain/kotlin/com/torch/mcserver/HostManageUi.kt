@@ -100,7 +100,7 @@ fun TorchManageScreen(server: TorchServer, javaPath: () -> String?, onBack: () -
         CreateScreen(
             server = server,
             javaPath = javaPath,
-            onDone = { creating = false },
+            onDone = { newId -> creating = false; detailId = newId },
             onBack = { creating = false },
         )
         return
@@ -298,7 +298,7 @@ private fun InstanceList(
 private fun CreateScreen(
     server: TorchServer,
     javaPath: () -> String?,
-    onDone: () -> Unit,
+    onDone: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -364,7 +364,7 @@ private fun CreateScreen(
                             inst
                         }
                         busy = false
-                        result.onSuccess { onDone() }
+                        result.onSuccess { onDone(it.config.id) }
                             .onFailure { msg = "失败：${it.message}" }
                     }
                 },
@@ -1013,6 +1013,11 @@ private fun BackupTab(
                 }
             }
         }
+        Text(
+            "共 ${backups.size} 份 · 占用 ${backups.sumOf { it.sizeBytes } / 1024 / 1024} MB",
+            fontSize = 10.sp,
+            color = WoodSoft,
+        )
         Spacer(Modifier.height(8.dp))
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             items(backups, key = { it.id }) { b ->
