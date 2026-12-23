@@ -454,6 +454,8 @@ private fun InstanceDetail(
     scope: CoroutineScope,
 ) {
     var tab by remember { mutableStateOf(Tab.CONSOLE) }
+    var copying by remember { mutableStateOf(false) }
+    var tip by remember { mutableStateOf("") }
     val inst = remember(config.id) { server.registry.find(config.id) }
     var state by remember { mutableStateOf(inst?.state?.value ?: InstanceState.STOPPED) }
     LaunchedEffect(config.id) {
@@ -463,6 +465,21 @@ private fun InstanceDetail(
     Column(Modifier.fillMaxSize().background(Paper)) {
         Bar(title = config.name, onBack = onBack) {
             Text(
+                if (copying) "复制中" else "复制",
+                fontSize = 11.sp,
+                color = Wood,
+                modifier = Modifier.clickable {
+                    if (copying) return@clickable
+                    copying = true
+                    scope.launch {
+                        runCatching { withContext(Dispatchers.IO) { server.registry.duplicate(config.id) } }
+                            .onSuccess { tip = "已复制为「${it.config.name}」，端口 ${it.config.port}，存档未复制" }
+                            .onFailure { tip = "复制失败：${it.message}" }
+                        copying = false
+                    }
+                }.padding(end = 10.dp),
+            )
+            Text(
                 state.label(),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -470,6 +487,9 @@ private fun InstanceDetail(
                 modifier = Modifier.background(state.color(), RoundedCornerShape(0.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
+        }
+        if (tip.isNotBlank()) {
+            Text(tip, fontSize = 10.sp, color = WoodSoft, modifier = Modifier.padding(horizontal = 12.dp))
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp)
@@ -544,6 +564,7 @@ private fun ConsoleTab(
     var level by remember { mutableStateOf<LogLevel?>(null) }
     var keyword by remember { mutableStateOf("") }
     var diskNotice by remember { mutableStateOf("") }
+    var history by remember(inst?.config?.id) { mutableStateOf<List<String>>(emptyList()) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(inst?.config?.id) {
@@ -678,6 +699,27 @@ private fun ConsoleTab(
                 Spacer(Modifier.width(4.dp))
             }
         }
+        if (history.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("最近：", fontSize = 10.sp, color = WoodSoft)
+                history.forEach { h ->
+                    Text(
+                        h,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Wood,
+                        modifier = Modifier
+                            .border(1.dp, WoodSoft.copy(alpha = 0.5f), RoundedCornerShape(0.dp))
+                            .clickable { input = h }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -697,6 +739,7 @@ private fun ConsoleTab(
                     scope.launch {
                         reply = c + " → 已发送"
                         runCatching { inst?.command(c) }
+                            .onSuccess { history = (listOf(c) + history.filter { it != c }).take(12) }
                             .onFailure { reply = "失败：${it.message}" }
                     }
                 },

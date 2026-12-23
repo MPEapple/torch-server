@@ -117,6 +117,35 @@ class InstanceRegistry(
         return instance
     }
 
+    /**
+     * 复制一份实例：配置、server.properties、EULA 一致，端口自动挑下一个空闲的。
+     * 存档、插件、日志不复制——那些动辄几个 G，手机上拷一份要命，需要就自己从文件页传。
+     */
+    fun duplicate(sourceId: String, newName: String? = null): ServerInstance {
+        val src = get(sourceId)
+        var port = src.config.port + 1
+        while (_configs.value.any { it.port == port }) port++
+        if (port > 65535) throw ServerException(ErrorCode.INVALID_ARGUMENT, "没有空闲端口可用了")
+
+        val copy = src.config.copy(
+            id = "inst-${Platform.now()}",
+            name = newName?.trim()?.ifEmpty { null } ?: "${src.config.name} 副本",
+            port = port,
+            autoStart = false,
+        )
+        val created = create(copy)
+        runCatching {
+            val props = src.properties.readAll()
+            if (props.isNotEmpty()) created.properties.writeAny(props)
+            if (src.properties.eulaAccepted()) created.properties.acceptEula()
+        }.onFailure {
+            // 复制配置失败不该留下半成品实例，回滚掉再抛
+            runCatching { remove(copy.id, deleteFiles = true) }
+            throw ServerException(ErrorCode.IO_ERROR, "复制配置失败: ${it.message}", it)
+        }
+        return created
+    }
+
     fun get(id: String): ServerInstance =
         instances[id] ?: throw ServerException(ErrorCode.NOT_FOUND, "实例不存在: $id")
 

@@ -78,6 +78,38 @@ class PanelFeatureTest {
     }
 
     @Test
+    fun 复制实例带配置但不带存档() {
+        val reg = InstanceRegistry(scope, root)
+        val src = reg.create(
+            InstanceConfig(id = "src", name = "原服", version = "1.20.1", coreType = CoreType.PAPER, port = 25580),
+        )
+        src.properties.writeAny(mapOf("motd" to "原服标语", "max-players" to "30"))
+        src.properties.acceptEula()
+        Platform.writeText("${src.instanceDir}/world/level.dat", "存档")
+
+        val copy = reg.duplicate("src")
+
+        assertTrue(copy.config.id != "src")
+        assertEquals("原服 副本", copy.config.name)
+        assertEquals(25581, copy.config.port)
+        assertEquals("原服标语", copy.properties.readAll()["motd"])
+        assertEquals("30", copy.properties.readAll()["max-players"])
+        assertTrue(copy.properties.eulaAccepted(), "EULA 应该一起带过来")
+        assertTrue(!Platform.exists("${copy.instanceDir}/world/level.dat"), "存档不该被复制")
+        // 原实例不受影响
+        assertEquals("原服标语", src.properties.readAll()["motd"])
+    }
+
+    @Test
+    fun 复制时端口被占就往后找() {
+        val reg = InstanceRegistry(scope, root)
+        reg.create(InstanceConfig(id = "a", name = "A", version = "1.20.1", coreType = CoreType.PAPER, port = 25590))
+        reg.create(InstanceConfig(id = "b", name = "B", version = "1.20.1", coreType = CoreType.PAPER, port = 25591))
+        val copy = reg.duplicate("a")
+        assertEquals(25592, copy.config.port)
+    }
+
+    @Test
     fun 批量指令跳过未运行的实例() {
         val reg = InstanceRegistry(scope, root)
         reg.create(
