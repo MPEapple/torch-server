@@ -1043,7 +1043,7 @@ private fun ConsoleTab(
                 modifier = Modifier.clickable {
                     val archive = inst?.logs
                     if (archive == null) {
-                        diskNotice = "实例未就绪"
+                        diskNotice = "实例还没起来"
                         return@clickable
                     }
                     val file = archive.currentFile()

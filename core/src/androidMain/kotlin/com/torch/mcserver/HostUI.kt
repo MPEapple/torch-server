@@ -134,7 +134,7 @@ class HostViewModel(
             if (cores.isNotEmpty()) {
                 _state.value = _state.value.copy(
                     cores = cores, activeSource = source,
-                    message = "已载入缓存 ${cores.size} 个核心（${source.label}），可重新探测刷新",
+                    message = "上次拉到 ${cores.size} 个核心（${source.label}），能直接用，也能重拉",
                 )
             }
         } catch (_: Throwable) { /* 缓存损坏时静默丢弃，走重新探测 */ }
@@ -189,7 +189,7 @@ class HostViewModel(
                     cores = cores,
                     activeSource = server.catalog.activeSource,
                     busy = false,
-                    message = "已连接 ${server.catalog.activeSource.label}，共 ${cores.size} 个核心",
+                    message = "${server.catalog.activeSource.label} 通了，${cores.size} 个核心",
                 )
             } catch (t: Throwable) {
                 _state.value = _state.value.copy(
@@ -257,7 +257,7 @@ class HostViewModel(
     fun install() {
         val build = _state.value.selectedBuild
         if (build == null) {
-            _state.value = _state.value.copy(message = "请先选核心、版本、构建")
+            _state.value = _state.value.copy(message = "先选核心、版本、构建")
             return
         }
         scope.launch {
@@ -298,7 +298,7 @@ class HostViewModel(
     fun start() {
         val id = targetInstanceId()
         if (id == null) {
-            _state.value = _state.value.copy(message = "请先安装核心")
+            _state.value = _state.value.copy(message = "先装核心")
             return
         }
         scope.launch {
@@ -437,14 +437,14 @@ private fun HostMainScreen(
             }
             Text("手机开服", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Wood)
         }
-        Text("核心 · 版本 · 构建由 AAR 自动探测三源", fontSize = 12.sp, color = WoodSoft)
+        Text("三路下载源，能通哪路用哪路", fontSize = 12.sp, color = WoodSoft)
 
         Spacer(Modifier.height(8.dp))
         Button(
             onClick = { managing = true },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Green),
-        ) { Text("进入实例管理（控制台 / 配置 / 插件 / 备份 / 玩家 / 任务 / 文件）", fontSize = 12.sp) }
+        ) { Text("实例管理", fontSize = 13.sp) }
 
         Spacer(Modifier.height(10.dp))
         Text("当前下载源：${state.activeSource.label}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Green)
