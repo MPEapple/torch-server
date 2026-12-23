@@ -39,7 +39,7 @@ object PropertiesSchema {
     val specs: List<Spec> = listOf(
         // ── 基础 ──
         Spec("motd", "服务器标语", Type.TEXT, Group.BASIC, "A Minecraft Server", hint = "玩家列表里看到的一行字"),
-        Spec("server-port", "端口", Type.INT, Group.BASIC, "25565", 1024..65535),
+        Spec("server-port", "端口", Type.INT, Group.BASIC, "25565", 1..65535, hint = "1024 以下需要系统权限，手机上通常绑不上"),
         Spec("server-ip", "绑定地址", Type.TEXT, Group.BASIC, "", hint = "留空监听所有网卡"),
         Spec("max-players", "最大人数", Type.INT, Group.BASIC, "20", 1..10000),
         Spec("online-mode", "正版验证", Type.BOOL, Group.BASIC, "true", hint = "盗版服要关掉"),
@@ -103,9 +103,9 @@ object PropertiesSchema {
 
         // ── 网络 ──
         Spec("enable-query", "开启 Query", Type.BOOL, Group.NETWORK, "false"),
-        Spec("query.port", "Query 端口", Type.INT, Group.NETWORK, "25565", 1024..65535),
+        Spec("query.port", "Query 端口", Type.INT, Group.NETWORK, "25565", 1..65535),
         Spec("enable-rcon", "开启 RCON", Type.BOOL, Group.NETWORK, "false"),
-        Spec("rcon.port", "RCON 端口", Type.INT, Group.NETWORK, "25575", 1024..65535),
+        Spec("rcon.port", "RCON 端口", Type.INT, Group.NETWORK, "25575", 1..65535),
         Spec("rcon.password", "RCON 密码", Type.TEXT, Group.NETWORK, ""),
         Spec("broadcast-rcon-to-ops", "RCON 广播给 OP", Type.BOOL, Group.NETWORK, "true"),
         Spec("accepts-transfers", "接受跨服转移", Type.BOOL, Group.NETWORK, "false",
