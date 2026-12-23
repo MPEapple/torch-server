@@ -27,6 +27,7 @@ Apache License 2.0，另附 [LICENSE-AGENT](LICENSE-AGENT) 附加条款：未经
 | 备份 | zip 打包 / 恢复 / 索引 / 删除（防目录穿越） | ✅ |
 | 玩家管理 | 白名单 / OP / 封禁（原生 JSON 读写） | ✅ |
 | 监控 | TPS / 在线人数（日志解析）、CPU / 内存快照流 | ✅ |
+| 插件管理 | 扫描 / 安装 / 启停（`.jar` ↔ `.jar.disabled`）/ 删除，读 `paper-plugin.yml`、`plugin.yml`、`bungee.yml` | ✅ |
 | FRP 配置 | 配置文件持久化（通用进程托管） | ✅ |
 | HTTP 管理接口 | /health /api/instances /api/versions（JDK 内置 HttpServer） | ✅ |
 
@@ -80,6 +81,15 @@ java -jar torch-server-all.jar --port 8080 --host 0.0.0.0 --token 你的密钥
 Android 上 `<dataRoot>` 即 `filesDir/TouchServer`；每个实例目录内的 `instance.json` 是该实例的配置副本，进入开服工具时据此识别已有实例。
 
 ## Android 集成（火把）
+
+AAR 自带两段界面，源码都在 `core/src/androidMain`：
+
+- `HostUI.kt` —— 开服页（协议门禁 → 三源探测核心 → 下载 → 起停）。
+- `HostManageUi.kt` —— 实例管理，开服页点「进入实例管理」进入，与开服页共用同一个
+  `TorchServer`，九个页签：控制台 / 状态 / 配置 / 插件 / 备份 / 玩家 / 任务 / 文件 / 穿透。
+  状态页是 CPU、内存、在线人数、TPS 四条折线（1.5 秒一点，60 点窗口）；
+  文件页可在实例目录内浏览、编辑文本（上限 256 KB）、删除；穿透页只落 `frp.json` 参数。
+
 
 火把只加载一个入口，开服的一切（目录、下载、协议、阅读器、电池白名单、UI、实例识别）都在 AAR 内：
 

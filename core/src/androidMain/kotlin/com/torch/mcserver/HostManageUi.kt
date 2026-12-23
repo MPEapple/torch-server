@@ -347,7 +347,7 @@ private fun CreateScreen(
 
 private enum class Tab(val label: String) {
     CONSOLE("控制台"), STATUS("状态"), CONFIG("配置"), PLUGIN("插件"),
-    BACKUP("备份"), PLAYER("玩家"), TASK("任务"), FILE("文件"),
+    BACKUP("备份"), PLAYER("玩家"), TASK("任务"), FILE("文件"), FRP("穿透"),
 }
 
 @Composable
@@ -430,6 +430,7 @@ private fun InstanceDetail(
             Tab.PLAYER -> PlayerTab(server = server, config = config, scope = scope)
             Tab.TASK -> TaskTab(server = server, config = config, scope = scope)
             Tab.FILE -> FileTab(inst = inst)
+            Tab.FRP -> FrpTab(server = server, config = config)
 
         }
     }
@@ -1128,6 +1129,85 @@ private fun TaskAction.label(): String = when (this) {
     TaskAction.Stop -> "停止服务器"
     TaskAction.Backup -> "创建备份"
     is TaskAction.Command -> "执行指令：$command"
+}
+
+// ══════════════════════ 穿透：frp 配置 ══════════════════════
+
+/**
+ * 内网穿透配置。仓库不内置任何第三方穿透服务，只做参数落盘；
+ * frpc 二进制与自定义配置由用户自己放进实例目录。
+ */
+@Composable
+private fun FrpTab(server: TorchServer, config: InstanceConfig) {
+    var frp by remember(config.id) { mutableStateOf(server.loadFrpConfig(config.id)) }
+    var message by remember { mutableStateOf("") }
+    var saved by remember { mutableStateOf(false) }
+
+    fun save(next: FrpConfig) {
+        frp = next
+        saved = false
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
+        Spacer(Modifier.height(10.dp))
+        Text("frp 穿透配置", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Wood)
+        Text("只保存参数，不代替你启动 frpc。", fontSize = 10.sp, color = WoodSoft)
+        Spacer(Modifier.height(10.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { save(frp.copy(enabled = !frp.enabled)) }) {
+            Box(
+                Modifier.size(18.dp)
+                    .background(if (frp.enabled) Grass else Color.Transparent, RoundedCornerShape(0.dp))
+                    .border(1.dp, Wood, RoundedCornerShape(0.dp)),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("启用这条隧道配置", fontSize = 12.sp, color = Ink)
+        }
+        Spacer(Modifier.height(8.dp))
+
+        Field("服务端地址", frp.serverAddr) { save(frp.copy(serverAddr = it)) }
+        Field("服务端端口", frp.serverPort.toString()) { save(frp.copy(serverPort = it.toIntOrNull() ?: frp.serverPort)) }
+        Field("token", frp.token) { save(frp.copy(token = it)) }
+        Spacer(Modifier.height(6.dp))
+        Row {
+            listOf("tcp", "udp").forEach { proto ->
+                FilterChip(
+                    selected = frp.protocol == proto,
+                    onClick = { save(frp.copy(protocol = proto)) },
+                    label = { Text(proto, fontSize = 11.sp) },
+                    shape = RoundedCornerShape(0.dp),
+                    modifier = Modifier.padding(end = 6.dp),
+                )
+            }
+        }
+        Field("本地端口（默认跟服务端端口一致：${config.port}）", frp.localPort.toString()) {
+            save(frp.copy(localPort = it.toIntOrNull() ?: frp.localPort))
+        }
+        Field("远端端口", frp.remotePort.toString()) { save(frp.copy(remotePort = it.toIntOrNull() ?: frp.remotePort)) }
+
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = {
+                runCatching { server.saveFrpConfig(config.id, frp) }
+                    .onSuccess { message = "已写入实例目录的 frp.json"; saved = true }
+                    .onFailure { message = it.message ?: "保存失败" }
+            },
+            shape = RoundedCornerShape(0.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Grass),
+        ) { Text("保存配置", fontSize = 12.sp) }
+        if (message.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(message, fontSize = 11.sp, color = if (saved) Grass else Rust)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "配套操作：把 frpc 二进制和 frpc.ini 放进实例目录，用「文件」页确认，" +
+                "然后在控制台用 /list 看人数。",
+            fontSize = 10.sp,
+            color = WoodSoft,
+        )
+        Spacer(Modifier.height(24.dp))
+    }
 }
 
 // ══════════════════════ 文件：实例目录浏览 ══════════════════════
