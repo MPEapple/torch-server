@@ -45,7 +45,14 @@ class RuntimeBugTest {
 
     @Test
     fun downloadFailureRollsBackInstance() = runBlocking {
-        val server = TorchServer(scope, downloader = FailingDownloader(), catalog = StubCatalog())
+        // registry 落到临时目录：否则用例会把实例写进真实 dataRoot，污染后续用例
+        val tmp = "${Platform.dataRoot}/test-runtime-${Platform.now()}"
+        val server = TorchServer(
+            scope,
+            downloader = FailingDownloader(),
+            catalog = StubCatalog(),
+            registry = InstanceRegistry(scope, tmp),
+        )
         val build = CoreCatalog.Build(
             core = "paper", mcVersion = "1.21.1", build = "test",
             sha1 = null, updateTime = null, source = CoreCatalog.Source.PAPERMC,
@@ -70,7 +77,14 @@ class RuntimeBugTest {
     @Test
     fun duplicateInstallReturnsExistingWithoutRedownload() = runBlocking {
         // 先手工建一个带 jar 的已装实例，再 install：应直接返回，不触发下载。
-        val server = TorchServer(scope, downloader = FailingDownloader(), catalog = StubCatalog())
+        // registry 落到临时目录：否则用例会把实例写进真实 dataRoot，污染后续用例
+        val tmp = "${Platform.dataRoot}/test-runtime-${Platform.now()}"
+        val server = TorchServer(
+            scope,
+            downloader = FailingDownloader(),
+            catalog = StubCatalog(),
+            registry = InstanceRegistry(scope, tmp),
+        )
         val build = CoreCatalog.Build(
             core = "paper", mcVersion = "1.21.1", build = "test",
             sha1 = null, updateTime = null, source = CoreCatalog.Source.PAPERMC,
@@ -87,5 +101,6 @@ class RuntimeBugTest {
         val again = server.installFromBuild(name = name, build = build, javaPath = "/bin/java")
         assertNotNull(again)
         assertEquals(id, again.config.id)
+        Platform.deleteRecursively(tmp)
     }
 }

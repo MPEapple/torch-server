@@ -20,8 +20,10 @@ import kotlinx.coroutines.withContext
 class ServerInstance(
     val config: InstanceConfig,
     private val scope: CoroutineScope,
+    /** 存储根目录。默认 dataRoot；注册表注入隔离目录时跟着走，否则测试会写进真实目录。 */
+    private val root: String = Platform.dataRoot,
 ) {
-    val instanceDir: String get() = "${Platform.dataRoot}/instances/${config.id}"
+    val instanceDir: String get() = "$root/instances/${config.id}"
 
     private val _state = MutableStateFlow(InstanceState.STOPPED)
     val state: StateFlow<InstanceState> = _state.asStateFlow()

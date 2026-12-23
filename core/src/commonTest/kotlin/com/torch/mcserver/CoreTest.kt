@@ -80,7 +80,7 @@ class CoreTest {
             coreType = CoreType.PAPER,
         )
         // 用独立 registry 避免污染默认 instances.json
-        val registry = InstanceRegistry(scope)
+        val registry = InstanceRegistry(scope, dir)
         val inst = registry.create(config)
         assertEquals(InstanceState.STOPPED, inst.state.value)
         assertFailsWith<ServerException> { registry.create(config) } // 重复

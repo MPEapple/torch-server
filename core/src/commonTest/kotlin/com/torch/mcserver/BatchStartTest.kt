@@ -39,7 +39,8 @@ class BatchStartTest {
         name = name,
         version = "1.20.1",
         coreType = CoreType.PAPER,
-        port = 25565,
+        // 同批实例端口必须不同，否则会被注册表的端口预检挡掉
+        port = 25600 + id.hashCode().mod(200),
     )
 
     @Test

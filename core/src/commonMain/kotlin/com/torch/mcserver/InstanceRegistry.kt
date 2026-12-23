@@ -69,7 +69,7 @@ class InstanceRegistry(
 
         _configs.value = merged.values.toList()
         // 只恢复配置不够：重启后实例句柄也要重建，否则 get() 会误报 NOT_FOUND。
-        merged.values.forEach { instances[it.id] = ServerInstance(it, scope) }
+        merged.values.forEach { instances[it.id] = ServerInstance(it, scope, root) }
         // 目录里有、索引里没有的实例回写一次，让 instances.json 跟上。
         if (fromDisk.keys.any { it !in indexed }) persist()
     }
@@ -91,15 +91,28 @@ class InstanceRegistry(
         }
     }
 
+    /** 端口冲突预检：两个实例抢同一个端口，第二个必然起不来，不如提前说清楚。 */
+    private fun requirePortFree(config: InstanceConfig, excludeId: String? = null) {
+        if (config.port <= 0) return
+        val clash = _configs.value.firstOrNull { it.id != excludeId && it.port == config.port }
+        if (clash != null) {
+            throw ServerException(
+                ErrorCode.INVALID_ARGUMENT,
+                "端口 ${config.port} 已被 ${clash.name}（${clash.id}）占用",
+            )
+        }
+    }
+
     fun create(config: InstanceConfig): ServerInstance {
         if (_configs.value.any { it.id == config.id }) {
             throw ServerException(ErrorCode.ALREADY_EXISTS, "实例已存在: ${config.id}")
         }
+        requirePortFree(config)
         Platform.mkdirs("$instancesDir/${config.id}")
         persistInstance(config)
         _configs.value = _configs.value + config
         persist()
-        val instance = ServerInstance(config, scope)
+        val instance = ServerInstance(config, scope, root)
         instances[config.id] = instance
         return instance
     }
@@ -120,7 +133,7 @@ class InstanceRegistry(
         _configs.value = _configs.value.filterNot { it.id == id }
         persist()
         if (deleteFiles) {
-            Platform.deleteRecursively("${Platform.dataRoot}/instances/$id")
+            Platform.deleteRecursively("$root/instances/$id")
         }
     }
 
@@ -128,6 +141,7 @@ class InstanceRegistry(
         if (!_configs.value.any { it.id == config.id }) {
             throw ServerException(ErrorCode.NOT_FOUND, "实例不存在: ${config.id}")
         }
+        requirePortFree(config, excludeId = config.id)
         _configs.value = _configs.value.map { if (it.id == config.id) config else it }
         persistInstance(config)
         persist()
