@@ -508,7 +508,7 @@ private fun InfoRow(label: String, value: String) {
 
 private suspend fun startInstance(server: TorchServer, cfg: InstanceConfig, java: String?) {
     val inst = server.registry.get(cfg.id)
-    if (!inst.properties.eulaAccepted()) throw ServerException(ErrorCode.ILLEGAL_STATE, "请先同意 EULA")
+    if (!inst.properties.eulaAccepted()) throw ServerException(ErrorCode.ILLEGAL_STATE, "EULA 还没同意，同意了才起得来")
     if (cfg.javaPath == null && java != null) server.registry.update(cfg.copy(javaPath = java))
     server.registry.find(cfg.id)?.start()
 }
@@ -1963,7 +1963,7 @@ private fun PlayerTab(server: TorchServer, config: InstanceConfig, scope: Corout
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "填名字就能用：UUID 按离线模式（md5 OfflinePlayer）推导，正版玩家请填真实 UUID。",
+            "只填名字就行，UUID 按离线模式推；正版号才填真实 UUID。",
             fontSize = 10.sp,
             color = WoodSoft,
         )
