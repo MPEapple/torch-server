@@ -119,6 +119,15 @@ actual object Platform {
         }
     }
 
+    actual fun readZipEntry(zipPath: String, entryName: String): String? {
+        val f = File(zipPath)
+        if (!f.isFile) return null
+        return java.util.zip.ZipFile(f).use { zip ->
+            val entry = zip.getEntry(entryName) ?: return@use null
+            zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }
+    }
+
     actual fun startProcess(
         command: List<String>,
         workingDir: String,

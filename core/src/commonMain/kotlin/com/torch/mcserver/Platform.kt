@@ -55,6 +55,12 @@ expect object Platform {
     /** 解压 zip 到目录。 */
     fun extractZip(zipPath: String, destDir: String)
 
+    /**
+     * 直接读 zip 里某个条目的文本（UTF-8），不存在返回 null。
+     * 插件描述文件要靠它读，避免为了一个 yml 把整个 jar 解开。
+     */
+    fun readZipEntry(zipPath: String, entryName: String): String?
+
     /** 重命名/移动目录；失败抛异常。用于备份恢复的原子替换。 */
     fun rename(from: String, to: String)
 

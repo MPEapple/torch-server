@@ -42,6 +42,9 @@ class ServerInstance(
 
     val properties = ServerProperties(instanceDir)
 
+    /** 实例 plugins 目录的管理器：列插件、装插件、启用禁用、删除。 */
+    val plugins = PluginManager(instanceDir)
+
     /** 启动实例。重复启动会抛 ILLEGAL_STATE。 */
     fun start() {
         when (_state.value) {
