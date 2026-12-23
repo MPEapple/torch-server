@@ -480,7 +480,7 @@ private fun InstanceDetail(
                 onKill = { scope.launch { runCatching { inst?.kill() } } },
             )
             Tab.CONFIG -> ConfigTab(inst = inst, config = config, onChange = onConfigChange)
-            Tab.STATUS -> StatusTab(snapshot = snapshot, config = config, state = state)
+            Tab.STATUS -> StatusTab(snapshot = snapshot, config = config, state = state, instanceDir = inst?.instanceDir)
             Tab.PLUGIN -> PluginTab(inst = inst)
             Tab.BACKUP -> BackupTab(server = server, config = config, inst = inst, scope = scope)
             Tab.PLAYER -> PlayerTab(server = server, config = config, scope = scope)
@@ -1256,6 +1256,8 @@ private fun PlayerTab(server: TorchServer, config: InstanceConfig, scope: Corout
     var ops by remember { mutableStateOf(listOf<PlayerManager.Player>()) }
     var banned by remember { mutableStateOf(listOf<PlayerManager.Player>()) }
     var msg by remember { mutableStateOf("") }
+    var online by remember { mutableStateOf<List<String>?>(null) }
+    var pulling by remember { mutableStateOf(false) }
 
     fun refresh() {
         val pm = server.players(config.id)
@@ -1269,6 +1271,75 @@ private fun PlayerTab(server: TorchServer, config: InstanceConfig, scope: Corout
         runCatching { server.players(config.id).offlineUuid(target) }.getOrDefault("")
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        // 在线玩家：发一条 list，从控制台回显里解析，比让用户自己看日志省事
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("在线玩家", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Wood, modifier = Modifier.weight(1f))
+            if (pulling) {
+                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Wood)
+                Spacer(Modifier.width(6.dp))
+            }
+            MiniButton("拉列表") {
+                if (pulling) return@MiniButton
+                val inst = server.instance(config.id)
+                if (inst == null) {
+                    msg = "实例不存在"
+                } else if (online == null && inst.state.value != InstanceState.RUNNING) {
+                    msg = "实例没在运行，拉不到在线列表"
+                } else {
+                    pulling = true
+                    scope.launch {
+                        val collector = launch {
+                            inst.console.collect { line ->
+                                val names = PlayerManager.parseOnlineList(line.text) ?: return@collect
+                                online = names
+                                pulling = false
+                            }
+                        }
+                        runCatching { inst.command("list") }
+                            .onFailure { msg = "发指令失败：${it.message}"; pulling = false }
+                        delay(2500)
+                        if (pulling) {
+                            pulling = false
+                            msg = "没等到 list 回显，实例可能还没准备好"
+                        }
+                        collector.cancel()
+                    }
+                }
+            }
+        }
+        when (val list = online) {
+            null -> Text("还没拉过", fontSize = 10.sp, color = WoodSoft)
+            else -> {
+                if (list.isEmpty()) Text("没有人在线", fontSize = 10.sp, color = WoodSoft)
+                list.forEach { player ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(player, fontSize = 12.sp, color = Ink, modifier = Modifier.weight(1f))
+                        Text(
+                            "给 OP",
+                            fontSize = 10.sp,
+                            color = Wood,
+                            modifier = Modifier.clickable {
+                                runCatching { server.instance(config.id)?.command("op $player") }
+                                    .onSuccess { msg = "已给 $player OP" }
+                                    .onFailure { msg = "失败：${it.message}" }
+                            },
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "踢出",
+                            fontSize = 10.sp,
+                            color = Rust,
+                            modifier = Modifier.clickable {
+                                runCatching { server.instance(config.id)?.command("kick $player 管理员操作") }
+                                    .onSuccess { msg = "已踢出 $player" }
+                                    .onFailure { msg = "失败：${it.message}" }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         Text(
             "填名字就能用：UUID 按离线模式（md5 OfflinePlayer）推导，正版玩家请填真实 UUID。",
             fontSize = 10.sp,
@@ -1389,7 +1460,18 @@ private fun PlayerTab(server: TorchServer, config: InstanceConfig, scope: Corout
 private const val SAMPLE_CAP = 60
 
 @Composable
-private fun StatusTab(snapshot: InstanceSnapshot?, config: InstanceConfig, state: InstanceState) {
+private fun StatusTab(
+    snapshot: InstanceSnapshot?,
+    config: InstanceConfig,
+    state: InstanceState,
+    instanceDir: String? = null,
+) {
+    var disk by remember(config.id) { mutableStateOf(-1L) }
+    // 状态一变就重量一次占用，运行中写日志/生成区块会让数字涨
+    LaunchedEffect(config.id, state, instanceDir) {
+        val path = instanceDir ?: return@LaunchedEffect
+        disk = withContext(Dispatchers.IO) { dirSize(path) }
+    }
     val cpu = remember(config.id) { mutableStateListOf<Float>() }
     val mem = remember(config.id) { mutableStateListOf<Float>() }
     val online = remember(config.id) { mutableStateListOf<Float>() }
@@ -1428,6 +1510,12 @@ private fun StatusTab(snapshot: InstanceSnapshot?, config: InstanceConfig, state
             Metric("运行时长", if (uptime >= 0) uptimeText(uptime) else "—", Modifier.weight(1f))
             Metric("TPS", snapshot?.tps?.let { format1(it) } ?: "—", Modifier.weight(1f))
             Metric("在线", "${snapshot?.onlinePlayers ?: 0} 人", Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            Metric("磁盘占用", if (disk >= 0) humanSize(disk) else "统计中…", Modifier.weight(1f))
+            Metric("内存上限", "${config.maxMemoryMb} MB", Modifier.weight(1f))
+            Metric("崩溃重启", if (config.autoRestart) "开" else "关", Modifier.weight(1f))
+            Metric("自动开服", if (config.autoStart) "开" else "关", Modifier.weight(1f))
         }
         Spacer(Modifier.height(12.dp))
 
@@ -1567,6 +1655,14 @@ private fun TaskTab(server: TorchServer, config: InstanceConfig, scope: Coroutin
                         color = if (task.enabled) Grass else WoodSoft,
                     )
                 }
+                MiniButton("跑一次") {
+                    scope.launch {
+                        runCatching { server.scheduler.runNow(task.id) }
+                            .onFailure { message = it.message ?: "执行失败" }
+                        refresh()
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
                 MiniButton(if (task.enabled) "停用" else "启用") {
                     scope.launch {
                         runCatching { server.scheduler.setEnabled(task.id, !task.enabled) }

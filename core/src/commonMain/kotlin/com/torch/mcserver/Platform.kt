@@ -146,3 +146,19 @@ expect object HttpClientFactory {
 
     suspend fun getString(url: String): String
 }
+
+/**
+ * 递归统计目录占用。目录在有的平台 fileSize 返回 0，所以先看有没有子项再决定要不要深入。
+ * 统计不出来就跳过，不让面板因为一个坏文件崩掉。
+ */
+fun dirSize(path: String): Long {
+    if (!Platform.exists(path)) return 0
+    var total = 0L
+    val children = runCatching { Platform.listChildren(path) }.getOrDefault(emptyList())
+    if (children.isEmpty()) return runCatching { Platform.fileSize(path) }.getOrDefault(0L)
+    children.forEach { child ->
+        val full = if (path.endsWith("/")) "$path$child" else "$path/$child"
+        total += dirSize(full)
+    }
+    return total
+}

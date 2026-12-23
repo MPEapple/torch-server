@@ -28,6 +28,9 @@ class TorchServer(
     registry: InstanceRegistry = InstanceRegistry(scope),
 ) {
     val registry = registry
+
+    /** 按 id 取实例，取不到给 null，让调用方自己决定怎么提示。 */
+    fun instance(id: String): ServerInstance? = registry.find(id)
     val backups = BackupManager(registry)
     val scheduler = Scheduler(registry, backups, scope)
     val monitor = Monitor(registry, scope)

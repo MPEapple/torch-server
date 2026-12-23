@@ -84,4 +84,21 @@ class PlayerManager(private val instanceDir: String) {
     fun unban(uuid: String) {
         writeList(bannedPath, readList(bannedPath).filterNot { it.uuid == uuid })
     }
+
+    companion object {
+        private val ONLINE = Regex("""There are (\d+) of a max of (\d+) players online:?\s*(.*)""")
+
+        /**
+         * 解析服务端 `list` 指令的回显，例如：
+         *   There are 2 of a max of 20 players online: Steve, Alex
+         * 不是这种格式就返回 null（还在等回显），匹配但没有玩家则返回空表。
+         */
+        fun parseOnlineList(line: String): List<String>? {
+            val clean = line.substringAfter("]: ", line).trim()
+            val m = ONLINE.find(clean) ?: return null
+            val names = m.groupValues[3].trim()
+            if (names.isEmpty()) return emptyList()
+            return names.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+    }
 }

@@ -74,6 +74,21 @@ class Scheduler(
 
     fun list(): List<ScheduledTask> = _tasks.toList()
 
+    /**
+     * 手动跑一次，不看 cron 也不看启用状态——「先测一下这个任务对不对」用。
+     * 实例不存在或动作失败都会返回 ok=false 的记录，不抛给调用方。
+     */
+    suspend fun runNow(id: String): TaskRun {
+        val task = _tasks.firstOrNull { it.id == id }
+            ?: throw ServerException(ErrorCode.NOT_FOUND, "定时任务不存在: $id")
+        return try {
+            if (execute(task)) record(task, true, "手动执行")
+            else record(task, false, "实例不存在，没执行")
+        } catch (e: Exception) {
+            record(task, false, e.message ?: "执行失败")
+        }
+    }
+
     /** 最近的执行记录，新的在前。 */
     fun runs(limit: Int = 50): List<TaskRun> = _runs.sortedByDescending { it.at }.take(limit)
 
@@ -94,19 +109,19 @@ class Scheduler(
         runCatching { Platform.writeText(runsPath, json.encodeToString(_runs.toList())) }
     }
 
-    private fun record(task: ScheduledTask, ok: Boolean, detail: String) {
-        _runs.add(
-            TaskRun(
-                id = "${task.id}-${Platform.now()}",
-                taskId = task.id,
-                taskName = task.label(),
-                instanceId = task.instanceId,
-                at = Platform.now(),
-                ok = ok,
-                detail = detail,
-            ),
+    private fun record(task: ScheduledTask, ok: Boolean, detail: String): TaskRun {
+        val run = TaskRun(
+            id = "${task.id}-${Platform.now()}",
+            taskId = task.id,
+            taskName = task.label(),
+            instanceId = task.instanceId,
+            at = Platform.now(),
+            ok = ok,
+            detail = detail,
         )
+        _runs.add(run)
         persistRuns()
+        return run
     }
 
     /**
