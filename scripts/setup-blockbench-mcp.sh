@@ -31,14 +31,20 @@ install_headless() {
   mkdir -p "$ROOT" "$MODELS"
   cd "$ROOT"
   [ -f package.json ] || npm init -y >/dev/null
-  # 预拉到本地 node_modules，之后 npx 直接命中，不再每次现拉
-  npm install --no-audit --no-fund github:jasonjgardner/blockbench-mcp-plugin
+  # npm 的 github: 前缀会走 ssh://git@github.com，公网机器没配 key 直接 Permission denied；
+  # 先经 gh-proxy 下 tarball 再本地装，另外把 git 的 ssh 地址改写到 https 兜底
+  git config --global url."https://gh-proxy.com/https://github.com/".insteadOf "ssh://git@github.com/" || true
+  git config --global url."https://gh-proxy.com/https://github.com/".insteadOf "git@github.com:" || true
+  local tgz="$ROOT/bbmcp.tgz"
+  curl -fL --retry 3 -m 180 -o "$tgz" \
+    "${GH_PROXY:-https://gh-proxy.com/}https://github.com/jasonjgardner/blockbench-mcp-plugin/archive/refs/heads/main.tar.gz"
+  npm install --no-audit --no-fund "$tgz"
   # 渲染走 WebGPU（Dawn），没有独显就靠 lavapipe 软件 Vulkan，不装会报 VK_ERROR_INCOMPATIBLE_DRIVER
   if [ "$(id -u)" = "0" ]; then
     apt-get install -y mesa-vulkan-drivers vulkan-tools >/dev/null || log "mesa-vulkan-drivers 装失败，渲染会不可用"
   fi
   log "工具清单："
-  npx -y github:jasonjgardner/blockbench-mcp-plugin --list-tools | sed 's/^/  /'
+  "$ROOT/node_modules/.bin/blockbench-mcp-headless" --list-tools 2>/dev/null | sed 's/^/  /'
   log "无头 server 就绪"
   cat > "$ROOT/mcp.json" <<JSON
 {
