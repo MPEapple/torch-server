@@ -30,12 +30,11 @@ need_node() {
 install_headless() {
   mkdir -p "$ROOT" "$MODELS"
   cd "$ROOT"
-  if [ ! -d blockbench-mcp-plugin ]; then
-    git clone --depth 1 https://github.com/jasonjgardner/blockbench-mcp-plugin.git
-  fi
-  cd blockbench-mcp-plugin
-  # 该仓库自带启动器，会自己拉 Bun；这里只装 node 依赖
-  npm install --no-audit --no-fund
+  [ -f package.json ] || npm init -y >/dev/null
+  # 预拉到本地 node_modules，之后 npx 直接命中，不再每次现拉
+  npm install --no-audit --no-fund github:jasonjgardner/blockbench-mcp-plugin
+  log "工具清单："
+  npx -y github:jasonjgardner/blockbench-mcp-plugin --list-tools | sed 's/^/  /'
   log "无头 server 就绪"
   cat > "$ROOT/mcp.json" <<JSON
 {
