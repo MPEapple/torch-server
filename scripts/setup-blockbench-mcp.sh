@@ -33,6 +33,10 @@ install_headless() {
   [ -f package.json ] || npm init -y >/dev/null
   # 预拉到本地 node_modules，之后 npx 直接命中，不再每次现拉
   npm install --no-audit --no-fund github:jasonjgardner/blockbench-mcp-plugin
+  # 渲染走 WebGPU（Dawn），没有独显就靠 lavapipe 软件 Vulkan，不装会报 VK_ERROR_INCOMPATIBLE_DRIVER
+  if [ "$(id -u)" = "0" ]; then
+    apt-get install -y mesa-vulkan-drivers vulkan-tools >/dev/null || log "mesa-vulkan-drivers 装失败，渲染会不可用"
+  fi
   log "工具清单："
   npx -y github:jasonjgardner/blockbench-mcp-plugin --list-tools | sed 's/^/  /'
   log "无头 server 就绪"
